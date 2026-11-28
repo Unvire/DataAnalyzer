@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 from src.measurementEngine import MeasurementEngine
 from src.processCalculator import ProcessParameterCalculator
 from src.siFormatter import formatAxisTitle, formatSiValue, getSiScale, isSentinelLimit
+from src.limitSets import splitTestByLimitSets
 
 
 def naturalSortKey(text: str) -> list[int | str]:
@@ -36,6 +37,7 @@ class PivotMatrixResult:
     unitPrefix: str = ''
     scaleFactor: float = 1.0
     warningMessage: str = ''
+    colSources: list[tuple[str, str]] = field(default_factory=list)
 
 
 class PivotAnalyzer:
@@ -86,21 +88,20 @@ class PivotAnalyzer:
     # ------------------------------------------------------------------
     # Matrix Calculation (Site × Test)
     # ------------------------------------------------------------------
-    def analyzeMatrix(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], metric:str='', limitsMode:str='All',
-            minSamples: int = 1) -> PivotMatrixResult:
+    def analyzeMatrix(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], metric:str='',
+            limitsMode:str='All', minSamples:int=1, splitMultiLimits:bool=False) -> PivotMatrixResult:
         
         minSamples = max(1, int(minSamples))
-        validTests = [
-            t for t in selectedTests
-            if t in measurements and measurements[t] is not None and not measurements[t].empty
-        ]
+        activeMeasurements, validTests, colSources = self._expandSelectedTests(measurements, selectedTests,
+            splitMultiLimits=splitMultiLimits)
+        
         if not validTests:
             return PivotMatrixResult(
                 minSamples=minSamples,
                 warningMessage='Select at least one test from the left panel to build the matrix.',
             )
 
-        cxcyFlags = [MeasurementEngine.isCxCyDataFrame(measurements[t]) for t in validTests]
+        cxcyFlags = [MeasurementEngine.isCxCyDataFrame(activeMeasurements[t]) for t in validTests]
         if any(cxcyFlags) and not all(cxcyFlags):
             return PivotMatrixResult(
                 minSamples=minSamples,
@@ -115,12 +116,18 @@ class PivotAnalyzer:
         if metric not in (self.CXCY_METRICS if isCxCy else self.SCALAR_METRICS):
             metric = defaultMetric
 
-        if isCxCy:
-            return self._analyzeCxCyMatrix(measurements=measurements, testNames=validTests, metric=metric, limitsMode=limitsMode, 
-                minSamples=minSamples)
+        effectiveLimitsMode = 'Newest' if splitMultiLimits else limitsMode
 
-        return self._analyzeScalarMatrix(measurements=measurements, testNames=validTests, metric=metric, limitsMode=limitsMode,
-            minSamples=minSamples)
+        if isCxCy:
+            res = self._analyzeCxCyMatrix(measurements=activeMeasurements, testNames=validTests, metric=metric,
+                limitsMode=effectiveLimitsMode, minSamples=minSamples)
+            
+        else:
+            res = self._analyzeScalarMatrix(measurements=activeMeasurements, testNames=validTests, metric=metric,
+                limitsMode=effectiveLimitsMode, minSamples=minSamples)
+
+        res.colSources = colSources
+        return res
 
     @staticmethod
     def _collectSiteRows(measurements:dict[str, pd.DataFrame], testNames:list[str]) -> tuple[list[str], dict[str, np.ndarray]]:
@@ -131,6 +138,33 @@ class PivotAnalyzer:
             perTest[t] = arr
             allSites.update(np.unique(arr).tolist())
         return sorted(allSites, key=naturalSortKey), perTest
+
+    @staticmethod
+    def _expandSelectedTests(measurements:dict[str, pd.DataFrame], selectedTests:list[str], 
+            splitMultiLimits:bool) -> tuple[dict[str, pd.DataFrame], list[str], list[tuple[str, str]]]:
+        
+        expandedMeasurements: dict[str, pd.DataFrame] = {}
+        expandedNames: list[str] = []
+        colSources: list[tuple[str, str]] = []
+
+        for t in selectedTests:
+            df = measurements.get(t)
+            if df is None or df.empty:
+                continue
+            if not splitMultiLimits:
+                expandedMeasurements[t] = df
+                expandedNames.append(t)
+                colSources.append((t, ''))
+                continue
+
+            for displayName, subDf, limitOpt in splitTestByLimitSets(t, df):
+                if subDf is None or subDf.empty:
+                    continue
+                expandedMeasurements[displayName] = subDf
+                expandedNames.append(displayName)
+                colSources.append((t, limitOpt.key if limitOpt is not None else ''))
+
+        return expandedMeasurements, expandedNames, colSources
 
     def _analyzeScalarMatrix(self, measurements:dict[str, pd.DataFrame], testNames:list[str], metric:str, limitsMode:str,
             minSamples:int) -> PivotMatrixResult:
@@ -624,26 +658,26 @@ class PivotAnalyzer:
         return fig
 
     def createOverlayFigure(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], limitsMode:str='All',
-            colorBy:str='Test (Position)') -> go.Figure:
-        
-        validTests = [
-            t for t in selectedTests
-            if t in measurements and measurements[t] is not None and not measurements[t].empty
-        ]
+            colorBy:str='Test (Position)', splitMultiLimits:bool=False) -> go.Figure:
+
+        activeMeasurements, validTests, _ = self._expandSelectedTests(measurements, selectedTests, splitMultiLimits=splitMultiLimits)
         if not validTests:
             return self._createEmptyFigure('Select at least one test to display Overlay Comparison.')
 
-        cxcyFlags = [MeasurementEngine.isCxCyDataFrame(measurements[t]) for t in validTests]
+        cxcyFlags = [MeasurementEngine.isCxCyDataFrame(activeMeasurements[t]) for t in validTests]
         if any(cxcyFlags) and not all(cxcyFlags):
             return self._createEmptyFigure(
                 'Mixed Scalar and CxCy tests selected.\n'
                 'Filter by Type (Scalar or CxCy) or uncheck one of the groups.'
             )
 
-        if all(cxcyFlags):
-            return self._createCxCyOverlayFigure(measurements, validTests, limitsMode=limitsMode, colorBy=colorBy)
+        effectiveLimitsMode = 'Newest' if splitMultiLimits else limitsMode
 
-        return self._createScalarOverlayFigure(measurements, validTests, limitsMode=limitsMode)
+        if all(cxcyFlags):
+            return self._createCxCyOverlayFigure(activeMeasurements, validTests, limitsMode=effectiveLimitsMode,
+                colorBy=colorBy)
+
+        return self._createScalarOverlayFigure(activeMeasurements, validTests, limitsMode=effectiveLimitsMode)
 
     def _createScalarOverlayFigure(self, measurements:dict[str, pd.DataFrame], testNames:list[str], limitsMode:str) -> go.Figure:
         allVals: list[np.ndarray] = []
@@ -1097,12 +1131,12 @@ class PivotAnalyzer:
         return fig
 
     @staticmethod
-    def _makeUniqueShortLabels(names:list[str], maxLen:int=28) -> list[str]:
-        """Keep both prefix and distinguishing suffix when shortening long test names."""
+    def _makeUniqueShortLabels(names:list[str], maxLen:int=32) -> list[str]:
+        """Keep both prefix and distinguishing suffix (e.g. [80 k, 150 k]) when shortening long names."""
         counts: dict[str, int] = {}
         labels: list[str] = []
-        headLen = max(8, (maxLen - 1) // 2 + 2)
-        tailLen = max(6, maxLen - headLen - 1)
+        tailLen = 14
+        headLen = max(8, maxLen - tailLen - 1)
 
         for name in names:
             if len(name) <= maxLen:

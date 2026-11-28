@@ -22,7 +22,7 @@ class WorkspacePanel(QWidget):
     plotOptionsChanged = Signal()
     openPlotWindowRequested = Signal()
     statusMessageRequested = Signal(str)
-    jumpToTestRequested = Signal(str)
+    jumpToTestRequested = Signal(str, str)
     generatePlotReportRequested = Signal()
     generateYieldReportRequested = Signal()
     generatePivotReportRequested = Signal()
@@ -269,8 +269,12 @@ class WorkspacePanel(QWidget):
     def _onTabChanged(self, index: int):
         if index == self._rawTabIndex and self._rawDataDirty:
             self._flushPendingRawData()
+
         elif index == self._yieldTabIndex:
             self.yieldParetoTab.refreshIfNeeded()
+
+        elif index == self._pivotTabIndex:
+            self.pivotTab.refreshIfNeeded()
 
     def _onPlotTypeChanged(self, *_):
         self._updateControlStates()
@@ -544,10 +548,10 @@ class WorkspacePanel(QWidget):
 
         self.updateLimitSets([], preserveMode=False)
 
-    def setBatchMeasurements(self, measurements: dict[str, pd.DataFrame], resetExcluded: bool = False):
-        isYieldActive = self.tabs.currentIndex() == self._yieldTabIndex
-        self.yieldParetoTab.setMeasurements(measurements, isTabActive=isYieldActive, resetExcluded=resetExcluded)
-        self.pivotTab.setMeasurements(measurements, resetSelection=resetExcluded)
+    def setBatchMeasurements(self, measurements:dict[str, pd.DataFrame], resetExcluded:bool=False):
+        currentIdx = self.tabs.currentIndex()
+        self.yieldParetoTab.setMeasurements(measurements, isTabActive=(currentIdx == self._yieldTabIndex), resetExcluded=resetExcluded)
+        self.pivotTab.setMeasurements(measurements, isTabActive=(currentIdx == self._pivotTabIndex), resetSelection=resetExcluded)
 
     def switchToPlotsTab(self):
         self.tabs.setCurrentIndex(self._plotsTabIndex)
@@ -589,6 +593,16 @@ class WorkspacePanel(QWidget):
             )
         else:
             self.limitsComboBox.setToolTip('Select how specification limits are evaluated.')
+
+    def selectLimitMode(self, limitMode:str):
+        if not limitMode:
+            return
+        
+        idx = self.limitsComboBox.findData(limitMode)
+        if idx >= 0:
+            self.limitsComboBox.blockSignals(True)
+            self.limitsComboBox.setCurrentIndex(idx)
+            self.limitsComboBox.blockSignals(False)
 
     def getSelectedLimitMode(self) -> str:
         data = self.limitsComboBox.currentData()

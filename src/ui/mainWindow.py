@@ -144,7 +144,7 @@ class DataAnalyzerWindow(QMainWindow):
         self.statusLabel.setText('Error while loading logs')
         QMessageBox.critical(self, 'Processing Error', f'An error occurred while reading files:\n{errorMessage}')
 
-    def _onTestSelected(self, testName: str):
+    def _onTestSelected(self, testName:str, preferredLimitMode:str=''):
         df = self.engine.getTestDataFrame(testName)
         if df is None:
             return
@@ -160,11 +160,14 @@ class DataAnalyzerWindow(QMainWindow):
         prevMode = self.workspace.getSelectedLimitMode()
         preserveMode = not prevMode.startswith(LIMIT_SET_PREFIX)
         self.workspace.updateLimitSets(self._currentLimitSets, preserveMode=preserveMode)
+        if preferredLimitMode:
+            self.workspace.selectLimitMode(preferredLimitMode)
 
-        if not isCxCy and not df.empty and 'Value' in df.columns:
-            lsl = float(df['LSL'].iloc[-1]) if 'LSL' in df.columns else None
-            usl = float(df['USL'].iloc[-1]) if 'USL' in df.columns else None
-            vals = df['Value'].dropna().to_numpy(dtype=float)
+        evalDf, _ = filterByLimitSet(df, self.workspace.getSelectedLimitMode(), self._currentLimitSets)
+        if not isCxCy and not evalDf.empty and 'Value' in evalDf.columns:
+            lsl = float(evalDf['LSL'].iloc[-1]) if 'LSL' in evalDf.columns else None
+            usl = float(evalDf['USL'].iloc[-1]) if 'USL' in evalDf.columns else None
+            vals = evalDf['Value'].dropna().to_numpy(dtype=float)
 
             autoLog = shouldAutoLogScale(vals, lsl, usl, ratioThreshold=1000.0)
 
@@ -261,8 +264,8 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.cleanup()
         super().closeEvent(event)
 
-    def _onJumpToTest(self, testName:str):
+    def _onJumpToTest(self, testName:str, limitSetKey:str=''):
         if self.sidebar.selectTest(testName):
             self.workspace.resetSiteToAll()
-            self._onTestSelected(testName)
+            self._onTestSelected(testName, preferredLimitMode=limitSetKey)
             self.workspace.switchToPlotsTab()

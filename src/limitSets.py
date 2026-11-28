@@ -134,7 +134,6 @@ def extractLimitSets(df:pd.DataFrame|None) -> list[LimitSetOption]:
 
     lslRaw = df['LSL'].to_numpy(dtype=float)
     uslRaw = df['USL'].to_numpy(dtype=float)
-    # Fast O(N) exit when limits never vary across the test
     if _isConstantFloatArray(lslRaw) and _isConstantFloatArray(uslRaw):
         return []
 
@@ -145,7 +144,6 @@ def extractLimitSets(df:pd.DataFrame|None) -> list[LimitSetOption]:
     if len(uniquePairs) <= 1:
         return []
 
-    # Sort ascending by (LSL, USL) so OFF state naturally precedes ON state
     sortOrder = np.lexsort((uniquePairs[:, 1], uniquePairs[:, 0]))
     options = []
     for idx, pos in enumerate(sortOrder):
@@ -168,7 +166,111 @@ def extractLimitSets(df:pd.DataFrame|None) -> list[LimitSetOption]:
     return options
 
 
-def filterByLimitSet(df: pd.DataFrame|None, limitMode:str, limitSets:list[LimitSetOption]) -> tuple[pd.DataFrame, str]:
+def splitTestByLimitSets(testName:str, df:pd.DataFrame|None) -> list[tuple[str, pd.DataFrame, LimitSetOption|None]]:
+    """
+    Single-pass vectorized split of a multi-limit test into homogeneous subsets.
+    Returns [(displayName, subDf, LimitSetOption | None), ...].
+    Fast O(N) pass-through returning [(testName, df, None)] when limits are constant.
+    """
+    if df is None or df.empty:
+        return []
+
+    if MeasurementEngine.isCxCyDataFrame(df):
+        if 'Boundary' not in df.columns:
+            return [(testName, df, None)]
+
+        boundaries = df['Boundary'].tolist()
+        keyToIdx: dict[tuple[tuple[float, float], ...], int] = {}
+        order: list[tuple[tuple[float, float], ...]] = []
+        groupIds = np.full(len(boundaries), -1, dtype=np.int32)
+
+        prevObj = None
+        prevIdx = -1
+        for i, poly in enumerate(boundaries):
+            if poly is prevObj:
+                groupIds[i] = prevIdx
+                continue
+            key = _normalizeBoundaryKey(poly)
+            if key is None:
+                prevObj = poly
+                prevIdx = -1
+                continue
+            idx = keyToIdx.get(key)
+            if idx is None:
+                idx = len(order)
+                keyToIdx[key] = idx
+                order.append(key)
+            groupIds[i] = idx
+            prevObj = poly
+            prevIdx = idx
+
+        if len(order) <= 1:
+            return [(testName, df, None)]
+
+        results: list[tuple[str, pd.DataFrame, LimitSetOption | None]] = []
+        for idx, polyKey in enumerate(order):
+            mask = groupIds == idx
+            cnt = int(np.sum(mask))
+            if cnt == 0:
+                continue
+            pts = polyKey[:-1] if (len(polyKey) > 1 and polyKey[0] == polyKey[-1]) else polyKey
+            cxAvg = sum(p[0] for p in pts) / len(pts)
+            cyAvg = sum(p[1] for p in pts) / len(pts)
+            opt = LimitSetOption(
+                key=f'{LIMIT_SET_PREFIX}{idx}',
+                label=f'Bin #{idx + 1}: ({cxAvg:.3f}, {cyAvg:.3f}) (n={cnt:,})',
+                count=cnt,
+                isCxCy=True,
+                boundaryKey=polyKey,
+            )
+            displayName = f'{testName} [Bin #{idx + 1}]'
+            results.append((displayName, df[mask], opt))
+        return results
+
+    if 'Value' not in df.columns or 'LSL' not in df.columns or 'USL' not in df.columns:
+        return [(testName, df, None)]
+
+    lslRaw = df['LSL'].to_numpy(dtype=float)
+    uslRaw = df['USL'].to_numpy(dtype=float)
+    if _isConstantFloatArray(lslRaw) and _isConstantFloatArray(uslRaw):
+        return [(testName, df, None)]
+
+    normLsl, normUsl, _, _ = _normalizeScalarLimitArrays(df)
+    pairs = np.column_stack((normLsl, normUsl))
+    uniquePairs, inverse, counts = np.unique(
+        pairs,
+        axis=0,
+        return_inverse=True,
+        return_counts=True,
+    )
+
+    if len(uniquePairs) <= 1:
+        return [(testName, df, None)]
+
+    inverseFlat = inverse.ravel()
+    sortOrder = np.lexsort((uniquePairs[:, 1], uniquePairs[:, 0]))
+    results = []
+    for idx, pos in enumerate(sortOrder):
+        rawL = float(uniquePairs[pos, 0])
+        rawU = float(uniquePairs[pos, 1])
+        lslVal = rawL if math.isfinite(rawL) else None
+        uslVal = rawU if math.isfinite(rawU) else None
+        cnt = int(counts[pos])
+        rangeText = _formatScalarRange(lslVal, uslVal)
+        opt = LimitSetOption(
+            key=f'{LIMIT_SET_PREFIX}{idx}',
+            label=f'Limit #{idx + 1}: {rangeText} (n={cnt:,})',
+            count=cnt,
+            isCxCy=False,
+            lsl=lslVal,
+            usl=uslVal,
+        )
+        displayName = f'{testName} {rangeText}'
+        results.append((displayName, df[inverseFlat == pos], opt))
+    return results
+
+
+def filterByLimitSet(df:pd.DataFrame|None, limitMode:str, limitSets:list[LimitSetOption]) -> tuple[pd.DataFrame, str]:
     """
     If limitMode selects a specific LimitSetOption, filters df strictly to rows
     matching that limit pair/polygon and returns (filteredDf, 'Newest').
@@ -229,5 +331,4 @@ def filterRowsInLimits(df:pd.DataFrame|None, limitsMode:str='All', calculator: P
     excludedCount = int(np.sum(failMask))
     if excludedCount == 0:
         return df, totalRows, 0
-    
     return df[~failMask], totalRows, excludedCount

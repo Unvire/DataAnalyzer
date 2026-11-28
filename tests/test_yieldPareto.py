@@ -181,3 +181,26 @@ def test_applyExclusions_recalculatesBoardYieldAndSummary(sampleBatchMeasurement
     assert allClean.totalFails == 0
     assert allClean.failedRuns == 0
     assert allClean.boardYieldPct == pytest.approx(100.0)
+
+def test_yieldParetoAnalyzer_splitMultiLimitsPreservesBoardYieldAndFixesPpk():
+    # Same test name measures OFF [0, 10] and ON [80k, 150k] — 100% pass in both states
+    dfOnOff = pd.DataFrame({
+        'Site': ['1', '1', '2', '2', '1', '1', '2', '2'],
+        'Value': [4.8, 5.1, 4.9, 5.2, 114_000.0, 115_000.0, 114_500.0, 115_500.0],
+        'LSL': [0.0, 0.0, 0.0, 0.0, 80_000.0, 80_000.0, 80_000.0, 80_000.0],
+        'USL': [10.0, 10.0, 10.0, 10.0, 150_000.0, 150_000.0, 150_000.0, 150_000.0],
+        'TestDate': [f'2025/01/01 10:00:0{i}' for i in range(8)],
+        'SerialNumber': ['S1', 'S2', 'S3', 'S4', 'S1', 'S2', 'S3', 'S4'],
+    })
+    analyzer = YieldParetoAnalyzer()
+    unsplit = analyzer.analyze({'LED_LUM': dfOnOff}, splitMultiLimits=False)
+    split = analyzer.analyze({'LED_LUM': dfOnOff}, splitMultiLimits=True)
+
+    assert unsplit.totalTests == 1
+    assert split.totalTests == 2
+    assert split.totalFails == 0
+    assert split.boardYieldPct == pytest.approx(100.0)
+    # Without split, Ppk is ruined by mixing 5 and 115,000; with split, both states have high Ppk
+    assert unsplit.summaryDf['Ppk'].iloc[0] < 0.5
+    assert (split.summaryDf['Ppk'] > 5.0).all()
+    assert split.testSources['LED_LUM [80 k, 150 k]'] == ('LED_LUM', '__LIMIT_SET__:1')

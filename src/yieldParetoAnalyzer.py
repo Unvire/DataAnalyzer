@@ -7,6 +7,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from src.processCalculator import ProcessParameterCalculator
+from src.limitSets import splitTestByLimitSets
 
 
 SUMMARY_COLUMNS = [
@@ -44,6 +45,8 @@ class BatchSummaryResult:
     worstPpkTest: str = ''
     worstPpkValue: float | None = None
     failedRunsByTest: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    failedRunsByTest: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    testSources: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 class YieldParetoAnalyzer:
@@ -65,52 +68,75 @@ class YieldParetoAnalyzer:
         self._calculator = calculator or ProcessParameterCalculator()
         self._maxWorkers = maxWorkers or min(8, max(2, (os.cpu_count() or 2)))
 
-    def _analyzeSingleTest(self, testName:str, fullDf:pd.DataFrame, site:str, limitsMode:str) -> tuple[dict, set[tuple[str, str]], set[tuple[str, str]]]|None:
+    def _analyzeSingleTest(self, testName:str, fullDf:pd.DataFrame, site:str, limitsMode:str, 
+            splitMultiLimits:bool=False) -> list[tuple[dict, tuple[str, str], set[tuple[str, str]], set[tuple[str, str]]]]:
+        
         if fullDf is None or fullDf.empty:
-            return None
+            return []
 
-        if site == 'All sites':
-            df = fullDf
-        else:
-            siteMask = fullDf['Site'].to_numpy() == site
-            if not np.any(siteMask):
-                siteMask = fullDf['Site'].astype(str).to_numpy() == site
-            if not np.any(siteMask):
-                return None
-            df = fullDf[siteMask]
+        subsets = (
+            splitTestByLimitSets(testName, fullDf)
+            if splitMultiLimits
+            else [(testName, fullDf, None)]
+        )
 
-        metrics, failMask = self._calculator.calculateWithFailMask(df, limitsMode=limitsMode, includeShapeStats=False)
+        entries: list[tuple[dict, tuple[str, str], set[tuple[str, str]], set[tuple[str, str]]]] = []
+        for displayName, subFullDf, limitOpt in subsets:
+            if subFullDf is None or subFullDf.empty:
+                continue
 
-        testRuns: set[tuple[str, str]] = set()
-        testFailedRuns: set[tuple[str, str]] = set()
+            if site == 'All sites':
+                df = subFullDf
+            else:
+                siteMask = subFullDf['Site'].to_numpy() == site
+                if not np.any(siteMask):
+                    siteMask = subFullDf['Site'].astype(str).to_numpy() == site
+                if not np.any(siteMask):
+                    continue
+                df = subFullDf[siteMask]
 
-        if 'SerialNumber' in df.columns and 'TestDate' in df.columns:
-            snArr = df['SerialNumber'].to_numpy()
-            dateArr = df['TestDate'].to_numpy()
-            testRuns = set(zip(snArr.tolist(), dateArr.tolist()))
-            if metrics.failTotal > 0 and np.any(failMask):
-                testFailedRuns = set(zip(snArr[failMask].tolist(), dateArr[failMask].tolist()))
+            effectiveLimitsMode = 'Newest' if limitOpt is not None else limitsMode
+            metrics, failMask = self._calculator.calculateWithFailMask(
+                df,
+                limitsMode=effectiveLimitsMode,
+                includeShapeStats=False,
+            )
 
-        row = {
-            'TestName': testName,
-            'Samples': metrics.validSamples,
-            'Fails': metrics.failTotal,
-            'FailLow': metrics.failLow,
-            'FailHigh': metrics.failHigh,
-            'YieldPct': metrics.yieldPct if metrics.yieldPct is not None else np.nan,
-            'DPMO': metrics.dpmo if metrics.dpmo is not None else np.nan,
-            'Ppk': metrics.ppk if metrics.ppk is not None else np.nan,
-            'Cpk': metrics.cpk if metrics.cpk is not None else np.nan,
-            'PpkNP': metrics.ppkNonParametric if metrics.ppkNonParametric is not None else np.nan,
-            'SiteDeltaPct': metrics.siteDeltaPct if metrics.siteDeltaPct is not None else np.nan,
-            'LSL': metrics.lsl if metrics.lsl is not None else np.nan,
-            'USL': metrics.usl if metrics.usl is not None else np.nan,
-            'Mean': metrics.mean if metrics.mean is not None else np.nan,
-            'Sigma': metrics.sigmaOverall if metrics.sigmaOverall is not None else np.nan,
-        }
-        return row, testRuns, testFailedRuns
+            testRuns: set[tuple[str, str]] = set()
+            testFailedRuns: set[tuple[str, str]] = set()
 
-    def analyze(self, measurements:dict[str, pd.DataFrame], site:str='All sites', limitsMode:str='All', progressCallback=None) -> BatchSummaryResult:
+            if 'SerialNumber' in df.columns and 'TestDate' in df.columns:
+                snArr = df['SerialNumber'].to_numpy()
+                dateArr = df['TestDate'].to_numpy()
+                testRuns = set(zip(snArr.tolist(), dateArr.tolist()))
+                if metrics.failTotal > 0 and np.any(failMask):
+                    testFailedRuns = set(zip(snArr[failMask].tolist(), dateArr[failMask].tolist()))
+
+            row = {
+                'TestName': displayName,
+                'Samples': metrics.validSamples,
+                'Fails': metrics.failTotal,
+                'FailLow': metrics.failLow,
+                'FailHigh': metrics.failHigh,
+                'YieldPct': metrics.yieldPct if metrics.yieldPct is not None else np.nan,
+                'DPMO': metrics.dpmo if metrics.dpmo is not None else np.nan,
+                'Ppk': metrics.ppk if metrics.ppk is not None else np.nan,
+                'Cpk': metrics.cpk if metrics.cpk is not None else np.nan,
+                'PpkNP': metrics.ppkNonParametric if metrics.ppkNonParametric is not None else np.nan,
+                'SiteDeltaPct': metrics.siteDeltaPct if metrics.siteDeltaPct is not None else np.nan,
+                'LSL': metrics.lsl if metrics.lsl is not None else np.nan,
+                'USL': metrics.usl if metrics.usl is not None else np.nan,
+                'Mean': metrics.mean if metrics.mean is not None else np.nan,
+                'Sigma': metrics.sigmaOverall if metrics.sigmaOverall is not None else np.nan,
+            }
+            sourceInfo = (testName, limitOpt.key if limitOpt is not None else '')
+            entries.append((row, sourceInfo, testRuns, testFailedRuns))
+
+        return entries
+
+    def analyze(self, measurements:dict[str, pd.DataFrame], site:str='All sites', limitsMode:str='All',
+            splitMultiLimits:bool=False, progressCallback=None) -> BatchSummaryResult:
+        
         if not measurements:
             return BatchSummaryResult(summaryDf=pd.DataFrame(columns=SUMMARY_COLUMNS))
 
@@ -120,34 +146,35 @@ class YieldParetoAnalyzer:
         rows: list[dict] = []
         allRuns: set[tuple[str, str]] = set()
         failedRunsByTest: dict[str, set[tuple[str, str]]] = {}
+        testSources: dict[str, tuple[str, str]] = {}
+
+        def _consume(entries):
+            for row, sourceInfo, testRuns, testFailedRuns in entries:
+                displayName = row['TestName']
+                rows.append(row)
+                testSources[displayName] = sourceInfo
+                if testRuns:
+                    allRuns.update(testRuns)
+                if testFailedRuns:
+                    failedRunsByTest[displayName] = testFailedRuns
 
         if totalTestsInput >= 8 and self._maxWorkers > 1:
             with ThreadPoolExecutor(max_workers=self._maxWorkers) as executor:
                 resultsIter = executor.map(
-                    lambda item: self._analyzeSingleTest(item[0], item[1], site, limitsMode),
+                    lambda item: self._analyzeSingleTest(
+                        item[0], item[1], site, limitsMode, splitMultiLimits
+                    ),
                     items,
                 )
-                for idx, itemResult in enumerate(resultsIter, start=1):
-                    if itemResult is not None:
-                        row, testRuns, testFailedRuns = itemResult
-                        rows.append(row)
-                        if testRuns:
-                            allRuns.update(testRuns)
-                        if testFailedRuns:
-                            failedRunsByTest[row['TestName']] = testFailedRuns
+                for idx, entries in enumerate(resultsIter, start=1):
+                    _consume(entries)
                     if progressCallback:
                         progressCallback(int(idx / totalTestsInput * 100))
-
         else:
             for idx, (testName, fullDf) in enumerate(items, start=1):
-                itemResult = self._analyzeSingleTest(testName, fullDf, site, limitsMode)
-                if itemResult is not None:
-                    row, testRuns, testFailedRuns = itemResult
-                    rows.append(row)
-                    if testRuns:
-                        allRuns.update(testRuns)
-                    if testFailedRuns:
-                        failedRunsByTest[row['TestName']] = testFailedRuns
+                _consume(
+                    self._analyzeSingleTest(testName, fullDf, site, limitsMode, splitMultiLimits)
+                )
                 if progressCallback:
                     progressCallback(int(idx / totalTestsInput * 100))
 
@@ -162,10 +189,15 @@ class YieldParetoAnalyzer:
             kind='mergesort',
         ).reset_index(drop=True)
 
-        return self._assembleResult(summaryDf=summaryDf, totalRuns=len(allRuns), failedRunsByTest=failedRunsByTest)
+        return self._assembleResult(
+            summaryDf=summaryDf,
+            totalRuns=len(allRuns),
+            failedRunsByTest=failedRunsByTest,
+            testSources=testSources,
+        )
 
     @classmethod
-    def applyExclusions(cls, baseResult: BatchSummaryResult, excludedTests: set[str]) -> BatchSummaryResult:
+    def applyExclusions(cls, baseResult:BatchSummaryResult, excludedTests:set[str]) -> BatchSummaryResult:
         if not excludedTests or baseResult.summaryDf.empty:
             return baseResult
 
@@ -181,10 +213,14 @@ class YieldParetoAnalyzer:
             summaryDf=filteredDf,
             totalRuns=baseResult.totalRuns,
             failedRunsByTest=activeFailedByTest,
+            testSources=baseResult.testSources,
         )
 
     @staticmethod
-    def _assembleResult(summaryDf:pd.DataFrame, totalRuns:int, failedRunsByTest:dict[str, set[tuple[str, str]]]) -> BatchSummaryResult:
+    def _assembleResult(summaryDf:pd.DataFrame, totalRuns:int, failedRunsByTest:dict[str, set[tuple[str, str]]],
+            testSources:dict[str, tuple[str, str]]|None=None) -> BatchSummaryResult:
+
+        sources = testSources if testSources is not None else {}
         if summaryDf.empty:
             boardYield = 100.0 if totalRuns > 0 else None
             return BatchSummaryResult(
@@ -194,6 +230,7 @@ class YieldParetoAnalyzer:
                 failedRuns=0,
                 boardYieldPct=boardYield,
                 failedRunsByTest=failedRunsByTest,
+                testSources=sources,
             )
 
         failingTestsCount = int((summaryDf['Fails'] > 0).sum())
@@ -247,6 +284,7 @@ class YieldParetoAnalyzer:
             worstPpkTest=worstPpkTest,
             worstPpkValue=worstPpkValue,
             failedRunsByTest=failedRunsByTest,
+            testSources=sources,
         )
 
     # ------------------------------------------------------------------

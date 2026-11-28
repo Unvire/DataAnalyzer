@@ -227,7 +227,7 @@ class YieldSummaryTableModel(PandasTableModel):
 
 
 class YieldParetoTab(QWidget):
-    testActivated = Signal(str)
+    testActivated = Signal(str, str)
     statusMessageRequested = Signal(str)
     generateReportRequested = Signal()
 
@@ -299,6 +299,15 @@ class YieldParetoTab(QWidget):
             reportTooltip='Generate Yield & Pareto report (HTML / PDF)',
         )
 
+        self.splitLimitsButton = QPushButton('Split limits')
+        self.splitLimitsButton.setCheckable(True)
+        self.splitLimitsButton.setChecked(False)
+        self.splitLimitsButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.splitLimitsButton.setToolTip(
+            'Split tests with multiple distinct limit sets (e.g. LED ON/OFF) into separate rows.\n'
+            'Fixes distorted Ppk, Cpk, Sigma and Site Delta without changing Board Yield.'
+        )
+
         controlsRow.addWidget(self.chartModeLabel)
         controlsRow.addWidget(self.chartModeComboBox)
         controlsRow.addWidget(self.siteLabel)
@@ -307,6 +316,7 @@ class YieldParetoTab(QWidget):
         controlsRow.addWidget(self.limitsComboBox)
         controlsRow.addWidget(self.topNLabel)
         controlsRow.addWidget(self.topNComboBox)
+        controlsRow.addWidget(self.splitLimitsButton)
         controlsRow.addStretch(1)
         controlsRow.addWidget(self.exportBar)
 
@@ -455,6 +465,8 @@ class YieldParetoTab(QWidget):
         self.exportBar.exportCsvClicked.connect(self._onExportCsvClicked)
         self.exportBar.generateReportClicked.connect(self.generateReportRequested.emit)
 
+        self.splitLimitsButton.toggled.connect(self._onSplitLimitsToggled)
+
     def setMeasurements(self, measurements:dict[str, pd.DataFrame], isTabActive:bool, resetExcluded:bool=False):
         self._measurements = measurements
         self._rawResult = None
@@ -498,8 +510,9 @@ class YieldParetoTab(QWidget):
         self.plotView.showMessage('Calculating Yield & Pareto across all tests...')
         self.tableInfoLabel.setText('Calculating...')
 
+        splitLimits = self.splitLimitsButton.isChecked()
         worker = YieldAnalysisWorker(analyzer=self._analyzer, measurements=self._measurements, site=site,
-            limitsMode=limitsMode, requestId=reqId, parent=self)
+            limitsMode=limitsMode, requestId=reqId, splitMultiLimits=splitLimits, parent=self)
         
         worker.finishedAnalysis.connect(self._onAnalysisFinished)
         worker.errorOccurred.connect(self._onAnalysisError)
@@ -644,8 +657,9 @@ class YieldParetoTab(QWidget):
         menu = QMenu(self)
 
         if len(selectedNames) == 1:
+            origName, limitKey = self._resolveDrillDown(selectedNames[0])
             openPlotAct = QAction(f'Open plot: {self._truncateText(selectedNames[0], 32)}', menu)
-            openPlotAct.triggered.connect(lambda: self.testActivated.emit(selectedNames[0]))
+            openPlotAct.triggered.connect(lambda: self.testActivated.emit(origName, limitKey))
             menu.addAction(openPlotAct)
             menu.addSeparator()
 
@@ -794,9 +808,11 @@ class YieldParetoTab(QWidget):
     def _onTableRowDoubleClicked(self, index: QModelIndex):
         if not index.isValid():
             return
-        testName = self.tableModel.getTestNameAtRow(index.row())
-        if testName:
-            self.testActivated.emit(testName)
+        
+        displayName = self.tableModel.getTestNameAtRow(index.row())
+        if displayName:
+            origName, limitKey = self._resolveDrillDown(displayName)
+            self.testActivated.emit(origName, limitKey)
 
     def _onCopyPlotClicked(self):
         self.exportBar.runCopyFeedback(
@@ -854,12 +870,13 @@ class YieldParetoTab(QWidget):
 
     def _setControlsEnabled(self, enabled: bool):
         widgetList = [self.chartModeLabel, self.chartModeComboBox, self.siteLabel, self.siteComboBox, self.limitsLabel, self.limitsComboBox, 
-            self.topNLabel, self.topNComboBox, self.searchEdit, self.regexButton, self.onlyFailingButton]
+            self.topNLabel, self.topNComboBox, self.searchEdit, self.regexButton, self.onlyFailingButton, self.splitLimitsButton]
         
         for widget in widgetList:
             widget.setEnabled(enabled)
         self.excludeSelectedButton.setEnabled(enabled and bool(self._getSelectedTestNames()))
         self.exportBar.setActionsEnabled(enabled, hasTableData=self.tableModel.rowCount() > 0)
+        self._updateLimitsComboState()
 
     @staticmethod
     def _yieldColor(pct:float) -> str:
@@ -895,6 +912,10 @@ class YieldParetoTab(QWidget):
         self.onlyFailingButton.setChecked(False)
         self.onlyFailingButton.blockSignals(False)
 
+        self.splitLimitsButton.blockSignals(True)
+        self.splitLimitsButton.setChecked(False)
+        self.splitLimitsButton.blockSignals(False)
+
         self._updateRestoreButton()
 
         for key in self._kpiLabels:
@@ -911,3 +932,25 @@ class YieldParetoTab(QWidget):
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(1500)
         self.plotView.cleanup()
+
+    def _onSplitLimitsToggled(self, checked: bool):
+        self._updateLimitsComboState()
+        if self._measurements:
+            self._isDirty = False
+            self._startAnalysis()
+
+    def _updateLimitsComboState(self):
+        canUseLimits = bool(self._measurements) and not self.splitLimitsButton.isChecked()
+        self.limitsLabel.setEnabled(canUseLimits)
+        self.limitsComboBox.setEnabled(canUseLimits)
+        if self.splitLimitsButton.isChecked():
+            self.limitsComboBox.setToolTip(
+                'Disabled while "Split limits" is active — each limit set is evaluated independently.'
+            )
+        else:
+            self.limitsComboBox.setToolTip('Select how specification limits are evaluated.')
+
+    def _resolveDrillDown(self, displayTestName: str) -> tuple[str, str]:
+        if self._lastResult is not None and displayTestName in self._lastResult.testSources:
+            return self._lastResult.testSources[displayTestName]
+        return displayTestName, ''

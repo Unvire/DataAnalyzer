@@ -162,3 +162,26 @@ def test_sampleSizeWeightingAndMinSamplesMasking():
     assert pd.isna(resMasked.zMatrix[1, 1])
     assert resMasked.countMatrix[1, 1] == 3
     assert resMasked.rowSummary[1] == pytest.approx(0.0)
+
+def test_pivotAnalyzer_splitMultiLimitsEliminatesExtremeDeviation():
+    dates = [f'2025/01/01 10:00:0{i}' for i in range(8)]
+    dfOnOff = pd.DataFrame({
+        'Site': ['1', '1', '2', '2', '1', '1', '2', '2'],
+        'Value': [5.0, 5.0, 5.0, 5.0, 115_000.0, 115_000.0, 115_000.0, 115_000.0],
+        'LSL': [0.0, 0.0, 0.0, 0.0, 80_000.0, 80_000.0, 80_000.0, 80_000.0],
+        'USL': [10.0, 10.0, 10.0, 10.0, 150_000.0, 150_000.0, 150_000.0, 150_000.0],
+        'TestDate': dates,
+        'SerialNumber': [f'SN{i}' for i in range(8)],
+    })
+    analyzer = PivotAnalyzer()
+    res = analyzer.analyzeMatrix(
+        {'LED_LUM': dfOnOff},
+        selectedTests=['LED_LUM'],
+        metric='Centering Offset (%)',
+        splitMultiLimits=True,
+    )
+    assert res.colLabels == ['LED_LUM [0, 10]', 'LED_LUM [80 k, 150 k]']
+    assert res.colSources == [('LED_LUM', '__LIMIT_SET__:0'), ('LED_LUM', '__LIMIT_SET__:1')]
+    # Both states sit dead-center in their own tolerance windows (0% offset instead of 1e6%)
+    assert res.zMatrix[0, 0] == pytest.approx(0.0, abs=1e-6)
+    assert res.zMatrix[0, 1] == pytest.approx(0.0, abs=1e-6)

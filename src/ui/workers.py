@@ -36,8 +36,8 @@ class YieldAnalysisWorker(QThread):
     finishedAnalysis = Signal(int)
     errorOccurred = Signal(str)
 
-    def __init__(self, analyzer:YieldParetoAnalyzer, measurements:dict, site:str, limitsMode:str,
-            requestId:int, parent=None):
+    def __init__(self, analyzer:YieldParetoAnalyzer, measurements:dict, site:str, limitsMode:str, requestId:int,
+            splitMultiLimits:bool=False, parent=None):
 
         super().__init__(parent)
         self.analyzer = analyzer
@@ -45,6 +45,7 @@ class YieldAnalysisWorker(QThread):
         self.site = site
         self.limitsMode = limitsMode
         self.requestId = requestId
+        self.splitMultiLimits = splitMultiLimits
         self.result: BatchSummaryResult | None = None
 
     def run(self):
@@ -53,6 +54,7 @@ class YieldAnalysisWorker(QThread):
                 measurements=self.measurements,
                 site=self.site,
                 limitsMode=self.limitsMode,
+                splitMultiLimits=self.splitMultiLimits,
             )
             self.finishedAnalysis.emit(self.requestId)
         except Exception as exc:

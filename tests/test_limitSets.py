@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 from src.limitSets import extractLimitSets, filterByLimitSet, filterRowsInLimits
+from src.limitSets import splitTestByLimitSets
 
 
 def test_extractLimitSets_constantLimitsReturnsEmpty():
@@ -91,3 +92,21 @@ def test_filterRowsInLimits_excludesOutliersForStatsRecalculation():
     assert total == 4
     assert excluded == 2
     assert list(cleanDf['SerialNumber']) == ['S2', 'S3']
+
+def test_splitTestByLimitSets_singlePassScalarAndCxCy():
+    df = pd.DataFrame({
+        'Site': ['1', '1', '2', '2'],
+        'Value': [2.0, 120_000.0, 3.0, 118_000.0],
+        'LSL': [0.0, 80_000.0, 0.0, 80_000.0],
+        'USL': [10.0, 150_000.0, 10.0, 150_000.0],
+        'TestDate': ['2025/01/01 10:00:00', '2025/01/01 10:00:01', '2025/01/01 10:01:00', '2025/01/01 10:01:01'],
+        'SerialNumber': ['S1', 'S1', 'S2', 'S2'],
+    })
+    splits = splitTestByLimitSets('LED3 | LUM', df)
+    assert len(splits) == 2
+    assert splits[0][0] == 'LED3 | LUM [0, 10]'
+    assert splits[1][0] == 'LED3 | LUM [80 k, 150 k]'
+    assert len(splits[0][1]) == 2
+    assert len(splits[1][1]) == 2
+    assert splits[0][2].key == '__LIMIT_SET__:0'
+    assert splits[1][2].key == '__LIMIT_SET__:1'
