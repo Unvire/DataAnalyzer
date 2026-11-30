@@ -69,16 +69,22 @@ class YieldParetoAnalyzer:
         self._maxWorkers = maxWorkers or min(8, max(2, (os.cpu_count() or 2)))
 
     def _analyzeSingleTest(self, testName:str, fullDf:pd.DataFrame, site:str, limitsMode:str, 
-            splitMultiLimits:bool=False) -> list[tuple[dict, tuple[str, str], set[tuple[str, str]], set[tuple[str, str]]]]:
+            splitMultiLimits:bool=False, variant: str = 'All variants') -> list[tuple[dict, tuple[str, str], set[tuple[str, str]], set[tuple[str, str]]]]:
         
         if fullDf is None or fullDf.empty:
             return []
 
-        subsets = (
-            splitTestByLimitSets(testName, fullDf)
-            if splitMultiLimits
-            else [(testName, fullDf, None)]
-        )
+        if variant != 'All variants' and 'Variant' in fullDf.columns:
+            varMask = fullDf['Variant'].to_numpy() == variant
+            if not np.any(varMask):
+                varMask = fullDf['Variant'].astype(str).to_numpy() == variant
+            if not np.any(varMask):
+                return []
+            baseDf = fullDf[varMask]
+        else:
+            baseDf = fullDf
+
+        subsets = (splitTestByLimitSets(testName, baseDf) if splitMultiLimits else [(testName, baseDf, None)])
 
         entries: list[tuple[dict, tuple[str, str], set[tuple[str, str]], set[tuple[str, str]]]] = []
         for displayName, subFullDf, limitOpt in subsets:
@@ -135,7 +141,7 @@ class YieldParetoAnalyzer:
         return entries
 
     def analyze(self, measurements:dict[str, pd.DataFrame], site:str='All sites', limitsMode:str='All',
-            splitMultiLimits:bool=False, progressCallback=None) -> BatchSummaryResult:
+            splitMultiLimits:bool=False, variant:str='All variants', progressCallback=None) -> BatchSummaryResult:
         
         if not measurements:
             return BatchSummaryResult(summaryDf=pd.DataFrame(columns=SUMMARY_COLUMNS))
@@ -162,7 +168,7 @@ class YieldParetoAnalyzer:
             with ThreadPoolExecutor(max_workers=self._maxWorkers) as executor:
                 resultsIter = executor.map(
                     lambda item: self._analyzeSingleTest(
-                        item[0], item[1], site, limitsMode, splitMultiLimits
+                        item[0], item[1], site, limitsMode, splitMultiLimits, variant
                     ),
                     items,
                 )
@@ -173,7 +179,9 @@ class YieldParetoAnalyzer:
         else:
             for idx, (testName, fullDf) in enumerate(items, start=1):
                 _consume(
-                    self._analyzeSingleTest(testName, fullDf, site, limitsMode, splitMultiLimits)
+                    self._analyzeSingleTest(
+                        testName, fullDf, site, limitsMode, splitMultiLimits, variant
+                    )
                 )
                 if progressCallback:
                     progressCallback(int(idx / totalTestsInput * 100))

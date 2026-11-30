@@ -7,10 +7,11 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from src.dataSchemas import DEFAULT_VARIANT
+from src.limitSets import splitTestByLimitSets
 from src.measurementEngine import MeasurementEngine
 from src.processCalculator import ProcessParameterCalculator
 from src.siFormatter import formatAxisTitle, formatSiValue, getSiScale, isSentinelLimit
-from src.limitSets import splitTestByLimitSets
 
 
 def naturalSortKey(text: str) -> list[int | str]:
@@ -21,11 +22,13 @@ def naturalSortKey(text: str) -> list[int | str]:
 @dataclass
 class PivotMatrixResult:
     isCxCy: bool = False
+    rowMode: str = 'Site'
     metricName: str = ''
     minSamples: int = 1
     rowLabels: list[str] = field(default_factory=list)
     colLabels: list[str] = field(default_factory=list)
     shortColLabels: list[str] = field(default_factory=list)
+    colSources: list[tuple[str, str]] = field(default_factory=list)
     zMatrix: np.ndarray = field(default_factory=lambda: np.empty((0, 0), dtype=float))
     countMatrix: np.ndarray = field(default_factory=lambda: np.empty((0, 0), dtype=int))
     failMatrix: np.ndarray = field(default_factory=lambda: np.empty((0, 0), dtype=int))
@@ -37,7 +40,6 @@ class PivotMatrixResult:
     unitPrefix: str = ''
     scaleFactor: float = 1.0
     warningMessage: str = ''
-    colSources: list[tuple[str, str]] = field(default_factory=list)
 
 
 class PivotAnalyzer:
@@ -86,24 +88,87 @@ class PivotAnalyzer:
 
 
     # ------------------------------------------------------------------
-    # Matrix Calculation (Site × Test)
+    # Filtering & Matrix Calculation (Site × Test / Variant × Test)
     # ------------------------------------------------------------------
-    def analyzeMatrix(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], metric:str='',
-            limitsMode:str='All', minSamples:int=1, splitMultiLimits:bool=False) -> PivotMatrixResult:
+    @staticmethod
+    def _filterByVariant(df:pd.DataFrame, variant:str) -> pd.DataFrame:
+        if variant == 'All variants' or 'Variant' not in df.columns:
+            return df
+        mask = df['Variant'].to_numpy() == variant
+        if not np.any(mask):
+            mask = df['Variant'].astype(str).to_numpy() == variant
+        return df[mask]
+
+    @classmethod
+    def _expandSelectedTests(cls, measurements:dict[str, pd.DataFrame], selectedTests:list[str], splitMultiLimits:bool, 
+            variant:str='All variants') -> tuple[dict[str, pd.DataFrame], list[str], list[tuple[str, str]]]:
+        
+        expandedMeasurements: dict[str, pd.DataFrame] = {}
+        expandedNames: list[str] = []
+        colSources: list[tuple[str, str]] = []
+
+        for t in selectedTests:
+            df = measurements.get(t)
+            if df is None or df.empty:
+                continue
+
+            df = cls._filterByVariant(df, variant)
+            if df.empty:
+                continue
+
+            if not splitMultiLimits:
+                expandedMeasurements[t] = df
+                expandedNames.append(t)
+                colSources.append((t, ''))
+                continue
+
+            for displayName, subDf, limitOpt in splitTestByLimitSets(t, df):
+                if subDf is None or subDf.empty:
+                    continue
+
+                expandedMeasurements[displayName] = subDf
+                expandedNames.append(displayName)
+                colSources.append((t, limitOpt.key if limitOpt is not None else ''))
+
+        return expandedMeasurements, expandedNames, colSources
+
+    @staticmethod
+    def _collectRows(measurements:dict[str, pd.DataFrame], testNames:list[str], rowMode:str) -> tuple[list[str], dict[str, np.ndarray]]:
+        colName = 'Variant' if rowMode.lower() == 'variant' else 'Site'
+        allLabels: set[str] = set()
+        perTest: dict[str, np.ndarray] = {}
+        for t in testNames:
+            df = measurements[t]
+            if colName in df.columns:
+                arr = df[colName].fillna(DEFAULT_VARIANT).astype(str).to_numpy()
+            else:
+                arr = np.full(len(df), DEFAULT_VARIANT, dtype=object)
+            perTest[t] = arr
+            allLabels.update(np.unique(arr).tolist())
+        return sorted(allLabels, key=naturalSortKey), perTest
+
+    def analyzeMatrix(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], metric:str='', limitsMode:str='All',
+            minSamples:int=1, splitMultiLimits:bool=False, rowMode:str='Site', variant:str='All variants') -> PivotMatrixResult:
         
         minSamples = max(1, int(minSamples))
-        activeMeasurements, validTests, colSources = self._expandSelectedTests(measurements, selectedTests,
-            splitMultiLimits=splitMultiLimits)
-        
+        effectiveVariant = 'All variants' if rowMode.lower() == 'variant' else variant
+        activeMeasurements, validTests, colSources = self._expandSelectedTests(
+            measurements,
+            selectedTests,
+            splitMultiLimits=splitMultiLimits,
+            variant=effectiveVariant,
+        )
         if not validTests:
             return PivotMatrixResult(
+                rowMode=rowMode,
                 minSamples=minSamples,
-                warningMessage='Select at least one test from the left panel to build the matrix.',
+                warningMessage='No matching measurements for the selected tests / variant.',
             )
 
         cxcyFlags = [MeasurementEngine.isCxCyDataFrame(activeMeasurements[t]) for t in validTests]
         if any(cxcyFlags) and not all(cxcyFlags):
             return PivotMatrixResult(
+                rowMode=rowMode,
                 minSamples=minSamples,
                 warningMessage=(
                     'Mixed Scalar and CxCy tests selected.\n'
@@ -120,60 +185,28 @@ class PivotAnalyzer:
 
         if isCxCy:
             res = self._analyzeCxCyMatrix(measurements=activeMeasurements, testNames=validTests, metric=metric,
-                limitsMode=effectiveLimitsMode, minSamples=minSamples)
+                limitsMode=effectiveLimitsMode, minSamples=minSamples, rowMode=rowMode)
             
         else:
             res = self._analyzeScalarMatrix(measurements=activeMeasurements, testNames=validTests, metric=metric,
-                limitsMode=effectiveLimitsMode, minSamples=minSamples)
+                limitsMode=effectiveLimitsMode, minSamples=minSamples, rowMode=rowMode)
 
         res.colSources = colSources
         return res
 
-    @staticmethod
-    def _collectSiteRows(measurements:dict[str, pd.DataFrame], testNames:list[str]) -> tuple[list[str], dict[str, np.ndarray]]:
-        allSites: set[str] = set()
-        perTest: dict[str, np.ndarray] = {}
-        for t in testNames:
-            arr = measurements[t]['Site'].astype(str).to_numpy()
-            perTest[t] = arr
-            allSites.update(np.unique(arr).tolist())
-        return sorted(allSites, key=naturalSortKey), perTest
-
-    @staticmethod
-    def _expandSelectedTests(measurements:dict[str, pd.DataFrame], selectedTests:list[str], 
-            splitMultiLimits:bool) -> tuple[dict[str, pd.DataFrame], list[str], list[tuple[str, str]]]:
-        
-        expandedMeasurements: dict[str, pd.DataFrame] = {}
-        expandedNames: list[str] = []
-        colSources: list[tuple[str, str]] = []
-
-        for t in selectedTests:
-            df = measurements.get(t)
-            if df is None or df.empty:
-                continue
-            if not splitMultiLimits:
-                expandedMeasurements[t] = df
-                expandedNames.append(t)
-                colSources.append((t, ''))
-                continue
-
-            for displayName, subDf, limitOpt in splitTestByLimitSets(t, df):
-                if subDf is None or subDf.empty:
-                    continue
-                expandedMeasurements[displayName] = subDf
-                expandedNames.append(displayName)
-                colSources.append((t, limitOpt.key if limitOpt is not None else ''))
-
-        return expandedMeasurements, expandedNames, colSources
-
     def _analyzeScalarMatrix(self, measurements:dict[str, pd.DataFrame], testNames:list[str], metric:str, limitsMode:str,
-            minSamples:int) -> PivotMatrixResult:
-        
-        rowLabels, perTestRows = self._collectSiteRows(measurements, testNames)
+            minSamples:int, rowMode:str='Site') -> PivotMatrixResult:
+
+        rowLabels, perTestRows = self._collectRows(measurements, testNames, rowMode)
         nRows = len(rowLabels)
         nCols = len(testNames)
         if nRows == 0 or nCols == 0:
-            return PivotMatrixResult(metricName=metric, minSamples=minSamples, warningMessage='No matching sites found.')
+            return PivotMatrixResult(
+                rowMode=rowMode,
+                metricName=metric,
+                minSamples=minSamples,
+                warningMessage=f'No matching {rowMode.lower()}s found.',
+            )
 
         rowIdxMap = {label: i for i, label in enumerate(rowLabels)}
 
@@ -201,7 +234,11 @@ class PivotAnalyzer:
 
         for c, testName in enumerate(testNames):
             df = measurements[testName]
-            fullMetrics, fullFailMask = self._calculator.calculateWithFailMask(df, limitsMode=limitsMode, includeShapeStats=False)
+            fullMetrics, fullFailMask = self._calculator.calculateWithFailMask(
+                df,
+                limitsMode=limitsMode,
+                includeShapeStats=False,
+            )
 
             lsl = fullMetrics.lsl
             usl = fullMetrics.usl
@@ -215,7 +252,8 @@ class PivotAnalyzer:
                 fallbackSampleValues.append(rawVals[finiteMask])
 
             rowArr = perTestRows[testName]
-            acceptedSites: list[str] = []
+            acceptedRows: list[str] = []
+            anyRejected = False
 
             for rLabel, rIdx in rowIdxMap.items():
                 cellMask = (rowArr == rLabel) & finiteMask
@@ -228,9 +266,10 @@ class PivotAnalyzer:
                 failMatrix[rIdx, c] = cellFails
 
                 if nCell < minSamples:
+                    anyRejected = True
                     continue
 
-                acceptedSites.append(rLabel)
+                acceptedRows.append(rLabel)
                 cellVals = rawVals[cellMask]
                 acceptedSampleValues.append(cellVals)
 
@@ -252,14 +291,18 @@ class PivotAnalyzer:
                     centeringMatrix[rIdx, c] = ((cMean - midpoint) / (0.5 * tolSpan)) * 100.0
                     normPosMatrix[rIdx, c] = ((cMean - midpoint) / tolSpan) * 100.0
 
-            if not acceptedSites:
+            if not acceptedRows:
                 continue
 
-            if len(acceptedSites) == len(rowIdxMap) or minSamples <= 1:
+            if not anyRejected:
                 colMetrics = fullMetrics
             else:
-                acceptedRowMask = np.isin(rowArr, acceptedSites)
-                colMetrics = self._calculator.calculate(df[acceptedRowMask], limitsMode=limitsMode, includeShapeStats=False)
+                acceptedRowMask = np.isin(rowArr, acceptedRows)
+                colMetrics = self._calculator.calculate(
+                    df[acceptedRowMask],
+                    limitsMode=limitsMode,
+                    includeShapeStats=False,
+                )
 
             colMean[c] = colMetrics.mean if colMetrics.mean is not None else np.nan
             colSigma[c] = colMetrics.sigmaOverall if colMetrics.sigmaOverall is not None else np.nan
@@ -346,10 +389,11 @@ class PivotAnalyzer:
 
         shortCols = self._makeUniqueShortLabels(testNames)
         pivotDf = self._buildPivotDataFrame(metric=metric, rowLabels=rowLabels, colLabels=testNames, zMatrix=zMatrix,
-            rowSummary=rowSummary, colSummary=colSummary, overallSummary=overallSummary)
+            rowSummary=rowSummary, colSummary=colSummary, overallSummary=overallSummary, rowMode=rowMode)
 
         return PivotMatrixResult(
             isCxCy=False,
+            rowMode=rowMode,
             metricName=metric,
             minSamples=minSamples,
             rowLabels=rowLabels,
@@ -368,13 +412,19 @@ class PivotAnalyzer:
         )
 
     def _analyzeCxCyMatrix(self, measurements:dict[str, pd.DataFrame], testNames:list[str], metric:str, limitsMode:str,
-            minSamples:int) -> PivotMatrixResult:
-        
-        rowLabels, perTestRows = self._collectSiteRows(measurements, testNames)
+            minSamples:int, rowMode:str='Site') -> PivotMatrixResult:
+
+        rowLabels, perTestRows = self._collectRows(measurements, testNames, rowMode)
         nRows = len(rowLabels)
         nCols = len(testNames)
         if nRows == 0 or nCols == 0:
-            return PivotMatrixResult(isCxCy=True, metricName=metric, minSamples=minSamples, warningMessage='No matching sites found.')
+            return PivotMatrixResult(
+                isCxCy=True,
+                rowMode=rowMode,
+                metricName=metric,
+                minSamples=minSamples,
+                warningMessage=f'No matching {rowMode.lower()}s found.',
+            )
 
         rowIdxMap = {label: i for i, label in enumerate(rowLabels)}
 
@@ -393,7 +443,11 @@ class PivotAnalyzer:
 
         for c, testName in enumerate(testNames):
             df = measurements[testName]
-            fullMetrics, fullFailMask = self._calculator.calculateWithFailMask(df, limitsMode=limitsMode, includeShapeStats=False)
+            fullMetrics, fullFailMask = self._calculator.calculateWithFailMask(
+                df,
+                limitsMode=limitsMode,
+                includeShapeStats=False,
+            )
 
             centroid = self._getActivePolygonCentroid(df, limitsMode)
             cxArr = df['CX'].to_numpy(dtype=float)
@@ -401,7 +455,8 @@ class PivotAnalyzer:
             finiteMask = np.isfinite(cxArr) & np.isfinite(cyArr)
 
             rowArr = perTestRows[testName]
-            acceptedSites: list[str] = []
+            acceptedRows: list[str] = []
+            anyRejected = False
 
             for rLabel, rIdx in rowIdxMap.items():
                 cellMask = (rowArr == rLabel) & finiteMask
@@ -414,9 +469,10 @@ class PivotAnalyzer:
                 failMatrix[rIdx, c] = cellFails
 
                 if nCell < minSamples:
+                    anyRejected = True
                     continue
 
-                acceptedSites.append(rLabel)
+                acceptedRows.append(rLabel)
                 cCx = float(np.mean(cxArr[cellMask]))
                 cCy = float(np.mean(cyArr[cellMask]))
 
@@ -429,14 +485,18 @@ class PivotAnalyzer:
                 if centroid is not None:
                     distMatrix[rIdx, c] = math.hypot(cCx - centroid[0], cCy - centroid[1])
 
-            if not acceptedSites:
+            if not acceptedRows:
                 continue
 
-            if len(acceptedSites) == len(rowIdxMap) or minSamples <= 1:
+            if not anyRejected:
                 colMetrics = fullMetrics
             else:
-                acceptedRowMask = np.isin(rowArr, acceptedSites)
-                colMetrics = self._calculator.calculate(df[acceptedRowMask], limitsMode=limitsMode, includeShapeStats=False)
+                acceptedRowMask = np.isin(rowArr, acceptedRows)
+                colMetrics = self._calculator.calculate(
+                    df[acceptedRowMask],
+                    limitsMode=limitsMode,
+                    includeShapeStats=False,
+                )
 
             colCxMean[c] = colMetrics.cxMean if colMetrics.cxMean is not None else np.nan
             colCyMean[c] = colMetrics.cyMean if colMetrics.cyMean is not None else np.nan
@@ -501,11 +561,12 @@ class PivotAnalyzer:
             overallSummary = float(np.nansum(colFails)) if np.any(np.isfinite(colFails)) else float('nan')
 
         shortCols = self._makeUniqueShortLabels(testNames)
-        pivotDf = self._buildPivotDataFrame(metric=metric, rowLabels=rowLabels, colLabels=testNames, zMatrix=zMatrix, rowSummary=rowSummary,
-            colSummary=colSummary, overallSummary=overallSummary)
+        pivotDf = self._buildPivotDataFrame(metric=metric, rowLabels=rowLabels, colLabels=testNames, zMatrix=zMatrix,
+            rowSummary=rowSummary, colSummary=colSummary, overallSummary=overallSummary, rowMode=rowMode)
 
         return PivotMatrixResult(
             isCxCy=True,
+            rowMode=rowMode,
             metricName=metric,
             minSamples=minSamples,
             rowLabels=rowLabels,
@@ -535,7 +596,11 @@ class PivotAnalyzer:
 
         metric = result.metricName
         unitSuffix = f' [{result.unitPrefix}]' if (metric in ('Mean', 'Sigma') and result.unitPrefix) else ''
-        yLabels = [f'Site {r}' for r in result.rowLabels]
+        yLabels = (
+            [f'Site {r}' for r in result.rowLabels]
+            if result.rowMode.lower() == 'site'
+            else list(result.rowLabels)
+        )
 
         maxCellN = int(np.max(result.countMatrix)) if result.countMatrix.size > 0 else 0
         lowNThreshold = 10 if maxCellN >= 20 else 0
@@ -643,7 +708,7 @@ class PivotAnalyzer:
         fig.update_layout(
             separators='. ',
             title=dict(
-                text=f'Pivot Heatmap (Site × Test) — {metric}{unitSuffix}{minNote}',
+                text=f'Pivot Heatmap ({result.rowMode} × Test) — {metric}{unitSuffix}{minNote}',
                 x=0.02,
                 y=0.96,
                 font=dict(size=14, color=self.TEXT_COLOR),
@@ -658,9 +723,11 @@ class PivotAnalyzer:
         return fig
 
     def createOverlayFigure(self, measurements:dict[str, pd.DataFrame], selectedTests:list[str], limitsMode:str='All',
-            colorBy:str='Test (Position)', splitMultiLimits:bool=False) -> go.Figure:
-
-        activeMeasurements, validTests, _ = self._expandSelectedTests(measurements, selectedTests, splitMultiLimits=splitMultiLimits)
+            colorBy:str ='Test (Position)', splitMultiLimits:bool=False, variant:str='All variants') -> go.Figure:
+        
+        activeMeasurements, validTests, _ = self._expandSelectedTests(measurements, selectedTests, splitMultiLimits=splitMultiLimits,
+            variant=variant)
+        
         if not validTests:
             return self._createEmptyFigure('Select at least one test to display Overlay Comparison.')
 
@@ -674,8 +741,7 @@ class PivotAnalyzer:
         effectiveLimitsMode = 'Newest' if splitMultiLimits else limitsMode
 
         if all(cxcyFlags):
-            return self._createCxCyOverlayFigure(activeMeasurements, validTests, limitsMode=effectiveLimitsMode,
-                colorBy=colorBy)
+            return self._createCxCyOverlayFigure(activeMeasurements, validTests, limitsMode=effectiveLimitsMode, colorBy=colorBy)
 
         return self._createScalarOverlayFigure(activeMeasurements, validTests, limitsMode=effectiveLimitsMode)
 
@@ -724,15 +790,26 @@ class PivotAnalyzer:
 
         if len(lsls) == len(testNames) and np.allclose(lsls, lsls[0], rtol=1e-6, atol=1e-12):
             lslScaled = lsls[0] * scaleFactor
-            fig.add_hline(y=lslScaled, line_dash='dash', line_color=self.LSL_COLOR, line_width=1.8,
-                annotation_text=f'Shared LSL ({lslScaled:.4g})', annotation_position='bottom right',
-                annotation_font_color=self.LSL_COLOR)
-            
+            fig.add_hline(
+                y=lslScaled,
+                line_dash='dash',
+                line_color=self.LSL_COLOR,
+                line_width=1.8,
+                annotation_text=f'Shared LSL ({lslScaled:.4g})',
+                annotation_position='bottom right',
+                annotation_font_color=self.LSL_COLOR,
+            )
         if len(usls) == len(testNames) and np.allclose(usls, usls[0], rtol=1e-6, atol=1e-12):
             uslScaled = usls[0] * scaleFactor
-            fig.add_hline(y=uslScaled, line_dash='dash', line_color=self.USL_COLOR, line_width=1.8,
-                annotation_text=f'Shared USL ({uslScaled:.4g})', annotation_position='top right',
-                annotation_font_color=self.USL_COLOR)
+            fig.add_hline(
+                y=uslScaled,
+                line_dash='dash',
+                line_color=self.USL_COLOR,
+                line_width=1.8,
+                annotation_text=f'Shared USL ({uslScaled:.4g})',
+                annotation_position='top right',
+                annotation_font_color=self.USL_COLOR,
+            )
 
         fig.update_layout(
             separators='. ',
@@ -762,19 +839,30 @@ class PivotAnalyzer:
     def _createCxCyOverlayFigure(self, measurements:dict[str, pd.DataFrame], testNames:list[str], limitsMode:str, colorBy:str) -> go.Figure:
         fig = go.Figure()
         shortLabels = self._makeUniqueShortLabels(testNames)
+        colorKey = colorBy.strip().lower()
 
-        if colorBy.lower().startswith('site'):
-            siteBuckets: dict[str, list[pd.DataFrame]] = {}
+        if colorKey.startswith('site') or colorKey.startswith('variant'):
+            isSiteGroup = colorKey.startswith('site')
+            groupCol = 'Site' if isSiteGroup else 'Variant'
+            buckets: dict[str, list[pd.DataFrame]] = {}
+
             for tName in testNames:
                 df = measurements[tName].copy()
                 df['_TestName'] = tName
-                for site, sub in df.groupby(df['Site'].astype(str), sort=False):
-                    siteBuckets.setdefault(site, []).append(sub)
+                if 'Variant' not in df.columns:
+                    df['Variant'] = DEFAULT_VARIANT
+                series = df[groupCol].fillna(DEFAULT_VARIANT).astype(str)
+                for grpVal, sub in df.groupby(series, sort=False):
+                    buckets.setdefault(str(grpVal), []).append(sub)
 
-            for idx, site in enumerate(sorted(siteBuckets.keys(), key=naturalSortKey)):
-                merged = pd.concat(siteBuckets[site], ignore_index=True)
+            for idx, grpVal in enumerate(sorted(buckets.keys(), key=naturalSortKey)):
+                merged = pd.concat(buckets[grpVal], ignore_index=True)
+                traceTitle = f'Site {grpVal}' if isSiteGroup else grpVal
+                otherLabel = 'Variant' if isSiteGroup else 'Site'
+                otherCol = 'Variant' if isSiteGroup else 'Site'
                 customData = np.column_stack((
                     merged['_TestName'].astype(str).to_numpy(),
+                    merged[otherCol].fillna(DEFAULT_VARIANT).astype(str).to_numpy(),
                     merged['SerialNumber'].astype(str).to_numpy(),
                     merged['TestDate'].astype(str).to_numpy(),
                 ))
@@ -783,15 +871,16 @@ class PivotAnalyzer:
                         x=merged['CX'].to_numpy(dtype=float),
                         y=merged['CY'].to_numpy(dtype=float),
                         mode='markers',
-                        name=f'Site {site} ({len(merged):,})',
+                        name=f'{traceTitle} ({len(merged):,})',
                         marker=dict(size=5, color=self._getColor(idx), opacity=0.75),
                         customdata=customData,
                         hovertemplate=(
-                            f'<b>Site {site}</b><br>'
+                            f'<b>{traceTitle}</b><br>'
                             'Test: %{customdata[0]}<br>'
+                            f'{otherLabel}: %{{customdata[1]}}<br>'
                             'CX: %{x:.5f}  |  CY: %{y:.5f}<br>'
-                            'SN: %{customdata[1]}<br>'
-                            'Date: %{customdata[2]}'
+                            'SN: %{customdata[2]}<br>'
+                            'Date: %{customdata[3]}'
                             '<extra></extra>'
                         ),
                     )
@@ -799,8 +888,14 @@ class PivotAnalyzer:
         else:
             for idx, (tName, shortLbl) in enumerate(zip(testNames, shortLabels)):
                 df = measurements[tName]
+                variantArr = (
+                    df['Variant'].fillna(DEFAULT_VARIANT).astype(str).to_numpy()
+                    if 'Variant' in df.columns
+                    else np.full(len(df), DEFAULT_VARIANT, dtype=object)
+                )
                 customData = np.column_stack((
                     df['Site'].astype(str).to_numpy(),
+                    variantArr,
                     df['SerialNumber'].astype(str).to_numpy(),
                     df['TestDate'].astype(str).to_numpy(),
                 ))
@@ -814,10 +909,10 @@ class PivotAnalyzer:
                         customdata=customData,
                         hovertemplate=(
                             f'<b>{tName}</b><br>'
-                            'Site: %{customdata[0]}<br>'
+                            'Site: %{customdata[0]}  |  Variant: %{customdata[1]}<br>'
                             'CX: %{x:.5f}  |  CY: %{y:.5f}<br>'
-                            'SN: %{customdata[1]}<br>'
-                            'Date: %{customdata[2]}'
+                            'SN: %{customdata[2]}<br>'
+                            'Date: %{customdata[3]}'
                             '<extra></extra>'
                         ),
                     )
@@ -902,257 +997,3 @@ class PivotAnalyzer:
     def _weightedMedian(values:np.ndarray, weights:np.ndarray) -> float:
         valid = np.isfinite(values) & (weights > 0)
         v = values[valid]
-        w = weights[valid].astype(float)
-        if v.size == 0:
-            return float('nan')
-        
-        if v.size == 1:
-            return float(v[0])
-
-        order = np.argsort(v)
-        vSorted = v[order]
-        wSorted = w[order]
-        cumW = np.cumsum(wSorted)
-        cutoff = 0.5 * cumW[-1]
-        idx = int(np.searchsorted(cumW, cutoff))
-        if idx < len(vSorted) - 1 and math.isclose(cumW[idx], cutoff, rel_tol=1e-12, abs_tol=1e-12):
-            return 0.5 * float(vSorted[idx] + vSorted[idx + 1])
-        return float(vSorted[min(idx, len(vSorted) - 1)])
-
-    @staticmethod
-    def _weightedNanMean(values:np.ndarray, weights:np.ndarray, axis:int) -> np.ndarray:
-        valid = np.isfinite(values) & (weights > 0)
-        safeVals = np.where(valid, values, 0.0)
-        safeWeights = np.where(valid, weights, 0.0)
-        wSum = np.sum(safeWeights, axis=axis)
-        vSum = np.sum(safeVals * safeWeights, axis=axis)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            return np.where(wSum > 0, vSum / wSum, np.nan)
-
-    @staticmethod
-    def _weightedNanMeanScalar(values:np.ndarray, weights:np.ndarray) -> float:
-        valid = np.isfinite(values) & (weights > 0)
-        if not np.any(valid):
-            return float('nan')
-        wSum = float(np.sum(weights[valid]))
-        if wSum <= 0.0:
-            return float('nan')
-        return float(np.sum(values[valid] * weights[valid]) / wSum)
-
-    @classmethod
-    def _computeWeightedZScore(cls, meanMatrix:np.ndarray, colMean:np.ndarray, weights:np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        valid = np.isfinite(meanMatrix) & (weights > 0)
-        if int(np.sum(valid)) < 2:
-            return np.zeros_like(meanMatrix), np.zeros_like(colMean)
-
-        med = cls._weightedMedian(meanMatrix, weights)
-        absDev = np.abs(meanMatrix - med)
-        mad = cls._weightedMedian(absDev, weights)
-        robustSigma = 1.4826 * mad
-
-        if not np.isfinite(robustSigma) or robustSigma <= 0.0:
-            v = meanMatrix[valid]
-            w = weights[valid].astype(float)
-            wMean = float(np.sum(v * w) / np.sum(w))
-            wVar = float(np.sum(w * ((v - wMean) ** 2)) / np.sum(w))
-            robustSigma = math.sqrt(wVar) if wVar > 0.0 else 0.0
-
-        if robustSigma <= 0.0:
-            return np.zeros_like(meanMatrix), np.zeros_like(colMean)
-
-        return (meanMatrix - med) / robustSigma, (colMean - med) / robustSigma
-
-    @staticmethod
-    def _nanMinAxis(arr:np.ndarray, axis:int) -> np.ndarray:
-        with np.errstate(all='ignore'):
-            return np.nanmin(arr, axis=axis)
-
-    @staticmethod
-    def _getActivePolygonCentroid(df:pd.DataFrame, limitsMode:str) -> tuple[float, float]|None:
-        if 'Boundary' not in df.columns:
-            return None
-        
-        validB = df['Boundary'].dropna()
-        if validB.empty:
-            return None
-
-        poly = validB.iloc[0] if limitsMode == 'Oldest' else validB.iloc[-1]
-        if poly is None or len(poly) < 3:
-            return None
-
-        pts = [(float(p[0]), float(p[1])) for p in poly]
-        if len(pts) > 1 and pts[0] == pts[-1]:
-            pts = pts[:-1]
-        if len(pts) < 3:
-            return None
-
-        area2 = 0.0
-        cxAcc = 0.0
-        cyAcc = 0.0
-        n = len(pts)
-        for i in range(n):
-            x0, y0 = pts[i]
-            x1, y1 = pts[(i + 1) % n]
-            cross = x0 * y1 - x1 * y0
-            area2 += cross
-            cxAcc += (x0 + x1) * cross
-            cyAcc += (y0 + y1) * cross
-
-        if abs(area2) > 1e-12:
-            return cxAcc / (3.0 * area2), cyAcc / (3.0 * area2)
-
-        return (
-            sum(p[0] for p in pts) / n,
-            sum(p[1] for p in pts) / n,
-        )
-
-    @staticmethod
-    def _buildPivotDataFrame(metric:str, rowLabels:list[str], colLabels:list[str], zMatrix:np.ndarray,
-            rowSummary:np.ndarray, colSummary:np.ndarray, overallSummary:float) -> pd.DataFrame:
-        
-        summaryColName = 'Total' if metric == 'Fails' else ('Min' if metric == 'Ppk' else 'Row Avg')
-
-        rows: list[dict] = []
-        for rIdx, rLabel in enumerate(rowLabels):
-            rowDict: dict = {'Site': rLabel}
-            for cIdx, cLabel in enumerate(colLabels):
-                rowDict[cLabel] = float(zMatrix[rIdx, cIdx])
-            rowDict[summaryColName] = float(rowSummary[rIdx])
-            rows.append(rowDict)
-
-        totalRow: dict = {'Site': 'All / Group'}
-        for cIdx, cLabel in enumerate(colLabels):
-            totalRow[cLabel] = float(colSummary[cIdx])
-        totalRow[summaryColName] = float(overallSummary)
-        rows.append(totalRow)
-
-        return pd.DataFrame(rows, columns=['Site', *colLabels, summaryColName])
-
-    @staticmethod
-    def formatMetricValue(val: float, metric: str, unitPrefix: str = '') -> str:
-        if not np.isfinite(val):
-            return '—'
-        
-        if metric == 'Fails':
-            return f'{int(round(val)):,}'
-        if metric == 'Yield (%)':
-
-            return f'{val:.2f}%'
-        if metric == 'Ppk':
-            return f'{val:.2f}'
-        
-        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
-            return f'{val:+.1f}%'
-        
-        if metric == 'Dev. vs Group (Z-score)':
-            return f'{val:+.2f}σ'
-        
-        if metric in ('Mean', 'Sigma'):
-            suffix = f' {unitPrefix}' if unitPrefix else ''
-            return f'{val:.4g}{suffix}'
-        
-        if metric in ('CX Dev. vs Group', 'CY Dev. vs Group'):
-            return f'{val:+.4f}'
-        
-        if metric in ('CX Mean', 'CY Mean', 'Dist. from Bin Center'):
-            return f'{val:.4f}'
-        
-        return f'{val:.4g}'
-
-    @staticmethod
-    def _resolveHeatmapColorScale(zMatrix:np.ndarray, metric:str):
-        finite = zMatrix[np.isfinite(zMatrix)]
-        if finite.size == 0:
-            return 'Viridis', None, None, None
-
-        divergingScale = [
-            [0.0, '#1e88e5'],
-            [0.25, '#4c8dff'],
-            [0.5, '#2b2d30'],
-            [0.75, '#ffa726'],
-            [1.0, '#ef5350'],
-        ]
-        higherBetterScale = [
-            [0.0, '#ef5350'],
-            [0.5, '#ffa726'],
-            [1.0, '#66bb6a'],
-        ]
-        lowerBetterScale = [
-            [0.0, '#2b2d30'],
-            [0.45, '#ffa726'],
-            [1.0, '#ef5350'],
-        ]
-
-        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
-            maxAbs = max(10.0, float(np.max(np.abs(finite))))
-            return divergingScale, -maxAbs, maxAbs, 0.0
-
-        if metric == 'Dev. vs Group (Z-score)':
-            maxAbs = max(2.0, float(np.max(np.abs(finite))))
-            return divergingScale, -maxAbs, maxAbs, 0.0
-
-        if metric in ('CX Dev. vs Group', 'CY Dev. vs Group'):
-            maxAbs = max(0.002, float(np.max(np.abs(finite))))
-            return divergingScale, -maxAbs, maxAbs, 0.0
-
-        if metric == 'Yield (%)':
-            low = min(95.0, float(np.min(finite)))
-            return higherBetterScale, low, 100.0, None
-
-        if metric == 'Ppk':
-            high = max(2.0, float(np.max(finite)))
-            return higherBetterScale, 0.0, min(high, 3.0), None
-
-        if metric in ('Fails', 'Sigma', 'Dist. from Bin Center'):
-            high = max(1e-6, float(np.max(finite)))
-            return lowerBetterScale, 0.0, high, None
-
-        return [[0.0, '#1f3b5c'], [0.5, '#26c6da'], [1.0, '#ffd600']], None, None, None
-
-    def _createEmptyFigure(self, message:str) -> go.Figure:
-        fig = go.Figure()
-        fig.update_layout(
-            paper_bgcolor=self.BG_COLOR,
-            plot_bgcolor=self.BG_COLOR,
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            annotations=[
-                dict(
-                    text=message.replace('\n', '<br>'),
-                    xref='paper',
-                    yref='paper',
-                    x=0.5,
-                    y=0.5,
-                    showarrow=False,
-                    font=dict(size=14, color=self.MUTED_TEXT_COLOR),
-                )
-            ],
-        )
-        return fig
-
-    @staticmethod
-    def _makeUniqueShortLabels(names:list[str], maxLen:int=32) -> list[str]:
-        """Keep both prefix and distinguishing suffix (e.g. [80 k, 150 k]) when shortening long names."""
-        counts: dict[str, int] = {}
-        labels: list[str] = []
-        tailLen = 14
-        headLen = max(8, maxLen - tailLen - 1)
-
-        for name in names:
-            if len(name) <= maxLen:
-                short = name
-            else:
-                short = f'{name[:headLen]}…{name[-tailLen:]}'
-            counts[short] = counts.get(short, 0) + 1
-            labels.append(f'{short} ({counts[short]})' if counts[short] > 1 else short)
-        return labels
-
-    def _getColor(self, idx: int) -> str:
-        if idx < len(self.SITE_PALETTE):
-            return self.SITE_PALETTE[idx]
-        step = idx - len(self.SITE_PALETTE) + 1
-        hue = ((step * 137.508) % 360.0) / 360.0
-        lightness = 0.56 + (step % 3) * 0.08
-        saturation = 0.75 if step % 2 == 0 else 0.88
-        r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
-        return f'#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}'
