@@ -1,7 +1,7 @@
 import abc
-from datetime import datetime
 from typing import Any
 
+from src.dataSchemas import DEFAULT_VARIANT
 
 class AbstractDataProcessor(metaclass=abc.ABCMeta):
     FILE_EXTENSIONS: list[str] = []
@@ -20,11 +20,12 @@ class AbstractDataProcessor(metaclass=abc.ABCMeta):
     def getCxCyTests(self) -> set[str]:
         return self._cxcyTests
 
-    def _appendScalarRow(self, testName:str, site:str, value:float|int|str, lowerLimit:float|int|str, upperLimit:float|int|str,
-        testDate:str, serialNumber:str):
-
+    def _appendScalarRow(self, testName:str, site:str, value:float|int|str, lowerLimit:float|int|str, upperLimit:float|int|str, 
+            testDate:str, serialNumber:str, variant:str=DEFAULT_VARIANT):
+        
         row = {
             'Site': str(site),
+            'Variant': str(variant).strip() or DEFAULT_VARIANT,
             'Value': float(value),
             'LSL': float(lowerLimit),
             'USL': float(upperLimit),
@@ -33,11 +34,12 @@ class AbstractDataProcessor(metaclass=abc.ABCMeta):
         }
         self._rawRowsByTest.setdefault(testName, []).append(row)
 
-    def _appendCxCyRow(self, testName:str, site:str, cx:float|int|str, cy:float|int|str, boundary:list[tuple[float, float]], 
-            testDate:str, serialNumber:str):
-        
+    def _appendCxCyRow(self, testName:str, site:str, cx: float|int|str, cy: float|int|str, boundary:list[tuple[float, float]],
+            testDate:str, serialNumber:str, variant:str=DEFAULT_VARIANT):
+
         row = {
             'Site': str(site),
+            'Variant': str(variant).strip() or DEFAULT_VARIANT,
             'CX': float(cx),
             'CY': float(cy),
             'Boundary': boundary,
@@ -48,9 +50,9 @@ class AbstractDataProcessor(metaclass=abc.ABCMeta):
         self._rawRowsByTest.setdefault(testName, []).append(row)
 
     @abc.abstractmethod
-    def processLogFile(self, filePath: str, testDate: str):
+    def processLogFile(self, filePath:str, testDate:str):
         pass
 
     @abc.abstractmethod
-    def getLogDateTime(self, datetimeString: str) -> str:
+    def getLogDateTime(self, datetimeString:str) -> str:
         pass

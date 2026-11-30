@@ -8,10 +8,10 @@ from src.dataProcessorAbstract import AbstractDataProcessor
 from src.dataProcessorFwk import FwkDataProcessor
 from src.dataProcessorGrugliasco import GrugliascoDataProcessor
 from src.dataProcessorSpea import SpeaDataProcessor
-from src.dataSchemas import CXCY_COLUMNS, SCALAR_COLUMNS
+from src.dataSchemas import CXCY_COLUMNS, DEFAULT_VARIANT, SCALAR_COLUMNS
 
 
-def _processSingleFileWorker(task:tuple[type[AbstractDataProcessor], str, str]) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+def _processSingleFileWorker(task:tuple[type[AbstractDataProcessor], str, str]) -> tuple[dict[str, list[dict[str, Any]]], set[str], list[str]]:
     processorClass, fullFilePath, formattedTime = task
 
     processor: AbstractDataProcessor = processorClass()
@@ -27,7 +27,7 @@ class MeasurementEngine:
         'TestStand Grugliasco': GrugliascoDataProcessor
     }
 
-    def __init__(self, numWorkers: int | None = None):
+    def __init__(self, numWorkers:int|None=None):
         self.processorClass: type[AbstractDataProcessor] | None = None
         self.numWorkers = numWorkers or max(1, (cpu_count() or 2) - 1)
         self.measurements: dict[str, pd.DataFrame] = {}
@@ -35,7 +35,7 @@ class MeasurementEngine:
         self._cxcyTests: set[str] = set()
         self._masterSequence: list[str] = []
 
-    def setProcessorType(self, loaderType: str):
+    def setProcessorType(self, loaderType:str):
         if loaderType not in self.PROCESSORS_DICT:
             raise ValueError(f'Unknown processor type: {loaderType}')
         self.processorClass = self.PROCESSORS_DICT[loaderType]
@@ -49,16 +49,16 @@ class MeasurementEngine:
     def getMeasurements(self) -> dict[str, pd.DataFrame]:
         return self.measurements
 
-    def getTestDataFrame(self, testName: str) -> pd.DataFrame | None:
+    def getTestDataFrame(self, testName:str) -> pd.DataFrame | None:
         return self.measurements.get(testName)
 
     @staticmethod
-    def isCxCyDataFrame(df: pd.DataFrame) -> bool:
+    def isCxCyDataFrame(df:pd.DataFrame) -> bool:
         return 'CX' in df.columns and 'CY' in df.columns
 
-    def processFolder(self, folderPath:str, isAppendTests:bool = False, isSearchInSubfolders:bool=True, progressCallback=None,
-        useMultiprocessing:bool=True):
-        
+    def processFolder(self, folderPath:str, isAppendTests:bool=False, isSearchInSubfolders:bool=True, progressCallback=None,
+            useMultiprocessing:bool=True):
+
         if self.processorClass is None:
             raise RuntimeError('Processor type has not been set')
 
@@ -73,9 +73,11 @@ class MeasurementEngine:
             fileNameWithExt = os.path.basename(filePath)
             if '.' not in fileNameWithExt:
                 continue
+
             fileNameNoExt, fileExt = fileNameWithExt.rsplit('.', 1)
             if fileExt.lower() not in [ext.lower() for ext in tempProcessor.FILE_EXTENSIONS]:
                 continue
+            
             formattedTime = tempProcessor.getLogDateTime(fileNameNoExt)
             tasks.append((self.processorClass, filePath, formattedTime))
 
@@ -88,7 +90,10 @@ class MeasurementEngine:
 
         if useMultiprocessing and totalTasks > 1:
             with Pool(processes=min(self.numWorkers, totalTasks)) as pool:
-                for idx, (rowsByTest, cxcySet, fileOrder) in enumerate(pool.imap(_processSingleFileWorker, tasks, chunksize=16), start=1):
+                for idx, (rowsByTest, cxcySet, fileOrder) in enumerate(
+                    pool.imap(_processSingleFileWorker, tasks, chunksize=16),
+                    start=1,
+                ):
                     self._mergeFileResult(rowsByTest, cxcySet, fileOrder)
                     if progressCallback:
                         progressCallback(int(idx / totalTasks * 100))
@@ -127,6 +132,7 @@ class MeasurementEngine:
                 df = pd.DataFrame(rows, columns=CXCY_COLUMNS)
                 if not df.empty:
                     df['Site'] = df['Site'].astype(str)
+                    df['Variant'] = df['Variant'].fillna(DEFAULT_VARIANT).astype(str)
                     df['CX'] = pd.to_numeric(df['CX'], errors='coerce')
                     df['CY'] = pd.to_numeric(df['CY'], errors='coerce')
                     df['SerialNumber'] = df['SerialNumber'].astype(str)
@@ -134,6 +140,7 @@ class MeasurementEngine:
                 df = pd.DataFrame(rows, columns=SCALAR_COLUMNS)
                 if not df.empty:
                     df['Site'] = df['Site'].astype(str)
+                    df['Variant'] = df['Variant'].fillna(DEFAULT_VARIANT).astype(str)
                     df['Value'] = pd.to_numeric(df['Value'], errors='coerce')
                     df['LSL'] = pd.to_numeric(df['LSL'], errors='coerce')
                     df['USL'] = pd.to_numeric(df['USL'], errors='coerce')

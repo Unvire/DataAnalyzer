@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 
 from src.dataProcessorAbstract import AbstractDataProcessor
-from src.dataSchemas import parseBoundaryString
+from src.dataSchemas import DEFAULT_VARIANT, parseBoundaryString
 
 
 class SpeaDataProcessor(AbstractDataProcessor):
@@ -17,29 +17,41 @@ class SpeaDataProcessor(AbstractDataProcessor):
             return
 
         serialNumber = self._getSerialNumber(fileLines)
+        variant = self._getVariant(fileLines)
         bodyLines = fileLines[3:-3] if len(fileLines) > 6 else fileLines
         for line in bodyLines:
             try:
-                self._processFileLine(line, testTime, serialNumber)
+                self._processFileLine(line, testTime, serialNumber, variant)
             except ValueError:
                 pass
 
-    def _getSerialNumber(self, fileLines: list[str]) -> str:
+    def _getVariant(self, fileLines:list[str]) -> str:
+        for line in fileLines[:5]:
+            parts = line.split(';')
+            if len(parts) >= 5 and parts[0].strip().upper() == 'START':
+                variant = parts[4].strip()
+                if variant:
+                    return variant
+        return DEFAULT_VARIANT
+
+    def _getSerialNumber(self, fileLines:list[str]) -> str:
         if len(fileLines) >= 3:
             parts = fileLines[-3].split(';')
             if len(parts) >= 2 and parts[0].strip().upper() == 'SN':
                 return parts[1].strip()
+            
         for line in reversed(fileLines):
             parts = line.split(';')
             if len(parts) >= 2 and parts[0].strip().upper() == 'SN':
                 return parts[1].strip()
+            
         return '-'
 
-    def _formatDateTime(self, rawCompactDateTime: str) -> str:
+    def _formatDateTime(self, rawCompactDateTime:str) -> str:
         parsed = datetime.strptime(rawCompactDateTime, '%Y%m%d%H%M%S')
         return parsed.strftime(self.OUTPUT_DATETIME_FORMAT)
 
-    def getLogDateTime(self, fileNameNoExtension: str) -> str:
+    def getLogDateTime(self, fileNameNoExtension:str) -> str:
         speaNamePattern1 = r'.+_\d{14}$'
         speaNamePattern2 = r'.+_\d{8}_\d{6}$'
         speaNamePattern3 = r'.+_\d{6}_\d{8}$'
@@ -62,12 +74,12 @@ class SpeaDataProcessor(AbstractDataProcessor):
 
         raise ValueError(f'Unrecognized SPEA filename format: {fileNameNoExtension}')
 
-    def _processFileLine(self, fileLine: str, testTime: str, serialNumber: str):
+    def _processFileLine(self, fileLine:str, testTime:str, serialNumber:str, variant:str=DEFAULT_VARIANT):
         try:
             _, site, testName1, _, _, testName2, _, _, measuredValue, lowerLimit, upperLimit, *_ = fileLine.split(';')
         except ValueError:
             return
-            
+
         if 'CXCY' in testName2:
             ledBin, valuesString = testName2.split('(')
             testName = f'{testName1} | {ledBin}'
@@ -83,13 +95,13 @@ class SpeaDataProcessor(AbstractDataProcessor):
                 boundaryString = '_'.join(boundaryXYs)
 
             self._appendCxCyRow(testName=testName, site=site, cx=x, cy=y, boundary=parseBoundaryString(boundaryString),
-                testDate=testTime, serialNumber=serialNumber)
-            
+                testDate=testTime, serialNumber=serialNumber, variant=variant)
+
         else:
             low = float(lowerLimit)
             high = float(upperLimit)
             if low == 0.0 and high == 0.0:
                 return
-            
+
             testName = f'{testName1} | {testName2}'
-            self._appendScalarRow(testName, site, measuredValue, low, high, testTime, serialNumber)
+            self._appendScalarRow(testName, site, measuredValue, low, high, testTime, serialNumber, variant=variant)
