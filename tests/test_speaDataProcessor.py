@@ -61,3 +61,13 @@ def test_spea_processFileLines(speaFileLines):
     assert ledRow['CX'] == 0.329
     assert ledRow['CY'] == 0.34
     assert len(ledRow['Boundary']) == 5
+
+def test_spea_variantFromStartLine():
+    processor = SpeaDataProcessor()
+    lines = [
+        'HEADER;INFO',
+        'START;C:\\LOGS;PROG_A;MACH_01;VAR_965_EU;operator;20250110;120000\n',
+        'STEP;1;LED1;0;0;LUM;0;0;120.5;100.0;150.0\n',
+    ]
+    assert processor._getVariant(lines) == 'VAR_965_EU'
+    assert processor._getVariant(['OTHER;LINE']) == 'Unknown'

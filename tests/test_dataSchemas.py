@@ -3,8 +3,8 @@ from src.dataSchemas import CXCY_COLUMNS, SCALAR_COLUMNS, parseBoundaryString
 
 
 def test_schemaColumnDefinitions():
-    assert SCALAR_COLUMNS == ['Site', 'Value', 'LSL', 'USL', 'TestDate', 'SerialNumber']
-    assert CXCY_COLUMNS == ['Site', 'CX', 'CY', 'Boundary', 'TestDate', 'SerialNumber']
+    assert SCALAR_COLUMNS == ['Site', 'Variant', 'Value', 'LSL', 'USL', 'TestDate', 'SerialNumber']
+    assert CXCY_COLUMNS == ['Site', 'Variant', 'CX', 'CY', 'Boundary', 'TestDate', 'SerialNumber']
 
 
 def test_parseBoundaryString_valid():

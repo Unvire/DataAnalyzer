@@ -46,3 +46,10 @@ def test_grugliasco_processLines(grugliascoLines):
     assert row['Value'] == 5.03281
     assert row['LSL'] == 4.8
     assert row['USL'] == 5.1
+
+def test_grugliasco_variantExtraction(grugliascoLines):
+    processor = GrugliascoDataProcessor()
+    assert processor._getVariantFromHeader(grugliascoLines) == 'Unknown'
+
+    withPartNumber = ['Part Number,20890487'] + grugliascoLines
+    assert processor._getVariantFromHeader(withPartNumber) == '20890487'
