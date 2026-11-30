@@ -185,3 +185,31 @@ def test_pivotAnalyzer_splitMultiLimitsEliminatesExtremeDeviation():
     # Both states sit dead-center in their own tolerance windows (0% offset instead of 1e6%)
     assert res.zMatrix[0, 0] == pytest.approx(0.0, abs=1e-6)
     assert res.zMatrix[0, 1] == pytest.approx(0.0, abs=1e-6)
+
+def test_pivotAnalyzer_variantRowModeAndFiltering():
+    dates = ['2025/01/01 10:00:00', '2025/01/01 10:01:00', '2025/01/01 10:02:00', '2025/01/01 10:03:00']
+    df = pd.DataFrame({
+        'Site': ['1', '2', '1', '2'],
+        'Variant': ['VAR_A', 'VAR_A', 'VAR_B', 'VAR_B'],
+        'Value': [100.0, 100.0, 106.0, 106.0],
+        'LSL': [90.0] * 4,
+        'USL': [110.0] * 4,
+        'TestDate': dates,
+        'SerialNumber': ['S1', 'S2', 'S3', 'S4'],
+    })
+    analyzer = PivotAnalyzer()
+
+    resVar = analyzer.analyzeMatrix({'LED1': df}, selectedTests=['LED1'], metric='Centering Offset (%)', rowMode='Variant')
+    assert resVar.rowLabels == ['VAR_A', 'VAR_B']
+    assert resVar.zMatrix[0, 0] == pytest.approx(0.0)
+    assert resVar.zMatrix[1, 0] == pytest.approx(60.0)
+
+    resFiltered = analyzer.analyzeMatrix(
+        {'LED1': df},
+        selectedTests=['LED1'],
+        metric='Mean',
+        rowMode='Site',
+        variant='VAR_A',
+    )
+    assert resFiltered.zMatrix[0, 0] == pytest.approx(100.0)
+    assert resFiltered.zMatrix[1, 0] == pytest.approx(100.0)

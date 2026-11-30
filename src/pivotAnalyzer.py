@@ -997,3 +997,248 @@ class PivotAnalyzer:
     def _weightedMedian(values:np.ndarray, weights:np.ndarray) -> float:
         valid = np.isfinite(values) & (weights > 0)
         v = values[valid]
+        w = weights[valid].astype(float)
+        if v.size == 0:
+            return float('nan')
+        if v.size == 1:
+            return float(v[0])
+
+        order = np.argsort(v)
+        vSorted = v[order]
+        wSorted = w[order]
+        cumW = np.cumsum(wSorted)
+        cutoff = 0.5 * cumW[-1]
+        idx = int(np.searchsorted(cumW, cutoff))
+        if idx < len(vSorted) - 1 and math.isclose(cumW[idx], cutoff, rel_tol=1e-12, abs_tol=1e-12):
+            return 0.5 * float(vSorted[idx] + vSorted[idx + 1])
+        return float(vSorted[min(idx, len(vSorted) - 1)])
+
+    @staticmethod
+    def _weightedNanMean(values:np.ndarray, weights:np.ndarray, axis:int) -> np.ndarray:
+        valid = np.isfinite(values) & (weights > 0)
+        safeVals = np.where(valid, values, 0.0)
+        safeWeights = np.where(valid, weights, 0.0)
+        wSum = np.sum(safeWeights, axis=axis)
+        vSum = np.sum(safeVals * safeWeights, axis=axis)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.where(wSum > 0, vSum / wSum, np.nan)
+
+    @staticmethod
+    def _weightedNanMeanScalar(values:np.ndarray, weights:np.ndarray) -> float:
+        valid = np.isfinite(values) & (weights > 0)
+        if not np.any(valid):
+            return float('nan')
+        wSum = float(np.sum(weights[valid]))
+        if wSum <= 0.0:
+            return float('nan')
+        return float(np.sum(values[valid] * weights[valid]) / wSum)
+
+    @classmethod
+    def _computeWeightedZScore(cls, meanMatrix:np.ndarray, colMean:np.ndarray, weights:np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        valid = np.isfinite(meanMatrix) & (weights > 0)
+        if int(np.sum(valid)) < 2:
+            return np.zeros_like(meanMatrix), np.zeros_like(colMean)
+
+        med = cls._weightedMedian(meanMatrix, weights)
+        absDev = np.abs(meanMatrix - med)
+        mad = cls._weightedMedian(absDev, weights)
+        robustSigma = 1.4826 * mad
+
+        if not np.isfinite(robustSigma) or robustSigma <= 0.0:
+            v = meanMatrix[valid]
+            w = weights[valid].astype(float)
+            wMean = float(np.sum(v * w) / np.sum(w))
+            wVar = float(np.sum(w * ((v - wMean) ** 2)) / np.sum(w))
+            robustSigma = math.sqrt(wVar) if wVar > 0.0 else 0.0
+
+        if robustSigma <= 0.0:
+            return np.zeros_like(meanMatrix), np.zeros_like(colMean)
+
+        return (meanMatrix - med) / robustSigma, (colMean - med) / robustSigma
+
+    @staticmethod
+    def _nanMinAxis(arr:np.ndarray, axis:int) -> np.ndarray:
+        with np.errstate(all='ignore'):
+            return np.nanmin(arr, axis=axis)
+
+    @staticmethod
+    def _getActivePolygonCentroid(df:pd.DataFrame, limitsMode:str) -> tuple[float, float]|None:
+        if 'Boundary' not in df.columns:
+            return None
+        validB = df['Boundary'].dropna()
+        if validB.empty:
+            return None
+
+        poly = validB.iloc[0] if limitsMode == 'Oldest' else validB.iloc[-1]
+        if poly is None or len(poly) < 3:
+            return None
+
+        pts = [(float(p[0]), float(p[1])) for p in poly]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        if len(pts) < 3:
+            return None
+
+        area2 = 0.0
+        cxAcc = 0.0
+        cyAcc = 0.0
+        n = len(pts)
+        for i in range(n):
+            x0, y0 = pts[i]
+            x1, y1 = pts[(i + 1) % n]
+            cross = x0 * y1 - x1 * y0
+            area2 += cross
+            cxAcc += (x0 + x1) * cross
+            cyAcc += (y0 + y1) * cross
+
+        if abs(area2) > 1e-12:
+            return cxAcc / (3.0 * area2), cyAcc / (3.0 * area2)
+
+        return (
+            sum(p[0] for p in pts) / n,
+            sum(p[1] for p in pts) / n,
+        )
+
+    @staticmethod
+    def _buildPivotDataFrame(metric:str, rowLabels:list[str], colLabels:list[str], zMatrix:np.ndarray, rowSummary:np.ndarray,
+            colSummary:np.ndarray, overallSummary:float, rowMode:str='Site') -> pd.DataFrame:
+        
+        firstColName = 'Variant' if rowMode.lower() == 'variant' else 'Site'
+        summaryColName = 'Total' if metric == 'Fails' else ('Min' if metric == 'Ppk' else 'Row Avg')
+
+        rows: list[dict] = []
+        for rIdx, rLabel in enumerate(rowLabels):
+            rowDict: dict = {firstColName: rLabel}
+            for cIdx, cLabel in enumerate(colLabels):
+                rowDict[cLabel] = float(zMatrix[rIdx, cIdx])
+            rowDict[summaryColName] = float(rowSummary[rIdx])
+            rows.append(rowDict)
+
+        totalRow: dict = {firstColName: 'All / Group'}
+        for cIdx, cLabel in enumerate(colLabels):
+            totalRow[cLabel] = float(colSummary[cIdx])
+        totalRow[summaryColName] = float(overallSummary)
+        rows.append(totalRow)
+
+        return pd.DataFrame(rows, columns=[firstColName, *colLabels, summaryColName])
+
+    @staticmethod
+    def formatMetricValue(val:float, metric:str, unitPrefix:str='') -> str:
+        if not np.isfinite(val):
+            return '—'
+        if metric == 'Fails':
+            return f'{int(round(val)):,}'
+        if metric == 'Yield (%)':
+            return f'{val:.2f}%'
+        if metric == 'Ppk':
+            return f'{val:.2f}'
+        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
+            return f'{val:+.1f}%'
+        if metric == 'Dev. vs Group (Z-score)':
+            return f'{val:+.2f}σ'
+        if metric in ('Mean', 'Sigma'):
+            suffix = f' {unitPrefix}' if unitPrefix else ''
+            return f'{val:.4g}{suffix}'
+        if metric in ('CX Dev. vs Group', 'CY Dev. vs Group'):
+            return f'{val:+.4f}'
+        if metric in ('CX Mean', 'CY Mean', 'Dist. from Bin Center'):
+            return f'{val:.4f}'
+        return f'{val:.4g}'
+
+    @staticmethod
+    def _resolveHeatmapColorScale(zMatrix:np.ndarray, metric:str):
+        finite = zMatrix[np.isfinite(zMatrix)]
+        if finite.size == 0:
+            return 'Viridis', None, None, None
+
+        divergingScale = [
+            [0.0, '#1e88e5'],
+            [0.25, '#4c8dff'],
+            [0.5, '#2b2d30'],
+            [0.75, '#ffa726'],
+            [1.0, '#ef5350'],
+        ]
+        higherBetterScale = [
+            [0.0, '#ef5350'],
+            [0.5, '#ffa726'],
+            [1.0, '#66bb6a'],
+        ]
+        lowerBetterScale = [
+            [0.0, '#2b2d30'],
+            [0.45, '#ffa726'],
+            [1.0, '#ef5350'],
+        ]
+
+        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
+            maxAbs = max(10.0, float(np.max(np.abs(finite))))
+            return divergingScale, -maxAbs, maxAbs, 0.0
+
+        if metric == 'Dev. vs Group (Z-score)':
+            maxAbs = max(2.0, float(np.max(np.abs(finite))))
+            return divergingScale, -maxAbs, maxAbs, 0.0
+
+        if metric in ('CX Dev. vs Group', 'CY Dev. vs Group'):
+            maxAbs = max(0.002, float(np.max(np.abs(finite))))
+            return divergingScale, -maxAbs, maxAbs, 0.0
+
+        if metric == 'Yield (%)':
+            low = min(95.0, float(np.min(finite)))
+            return higherBetterScale, low, 100.0, None
+
+        if metric == 'Ppk':
+            high = max(2.0, float(np.max(finite)))
+            return higherBetterScale, 0.0, min(high, 3.0), None
+
+        if metric in ('Fails', 'Sigma', 'Dist. from Bin Center'):
+            high = max(1e-6, float(np.max(finite)))
+            return lowerBetterScale, 0.0, high, None
+
+        return [[0.0, '#1f3b5c'], [0.5, '#26c6da'], [1.0, '#ffd600']], None, None, None
+
+    def _createEmptyFigure(self, message:str) -> go.Figure:
+        fig = go.Figure()
+        fig.update_layout(
+            paper_bgcolor=self.BG_COLOR,
+            plot_bgcolor=self.BG_COLOR,
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            annotations=[
+                dict(
+                    text=message.replace('\n', '<br>'),
+                    xref='paper',
+                    yref='paper',
+                    x=0.5,
+                    y=0.5,
+                    showarrow=False,
+                    font=dict(size=14, color=self.MUTED_TEXT_COLOR),
+                )
+            ],
+        )
+        return fig
+
+    @staticmethod
+    def _makeUniqueShortLabels(names: list[str], maxLen: int = 32) -> list[str]:
+        """Keep both prefix and distinguishing suffix (e.g. [80 k, 150 k]) when shortening long names."""
+        counts: dict[str, int] = {}
+        labels: list[str] = []
+        tailLen = 14
+        headLen = max(8, maxLen - tailLen - 1)
+
+        for name in names:
+            if len(name) <= maxLen:
+                short = name
+            else:
+                short = f'{name[:headLen]}…{name[-tailLen:]}'
+            counts[short] = counts.get(short, 0) + 1
+            labels.append(f'{short} ({counts[short]})' if counts[short] > 1 else short)
+        return labels
+
+    def _getColor(self, idx: int) -> str:
+        if idx < len(self.SITE_PALETTE):
+            return self.SITE_PALETTE[idx]
+        step = idx - len(self.SITE_PALETTE) + 1
+        hue = ((step * 137.508) % 360.0) / 360.0
+        lightness = 0.56 + (step % 3) * 0.08
+        saturation = 0.75 if step % 2 == 0 else 0.88
+        r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
+        return f'#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}'
