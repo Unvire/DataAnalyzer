@@ -150,20 +150,33 @@ class DataAnalyzerWindow(QMainWindow):
             return
 
         self._selectedTestName = testName
-        sites = df['Site'].dropna().unique().tolist()
+        sites = df['Site'].dropna().astype(str).unique().tolist()
+        variants = (
+            df['Variant'].dropna().astype(str).unique().tolist()
+            if 'Variant' in df.columns
+            else []
+        )
         isCxCy = MeasurementEngine.isCxCyDataFrame(df)
 
         self.workspace.updateSites(sites)
+        self.workspace.updateVariants(variants)
         self.workspace.setPlotControlsEnabled(True, isCxCy=isCxCy)
 
-        self._currentLimitSets = extractLimitSets(df)
+        selectedVariant = self.workspace.getPlotOptions()['variant']
+        variantDf = (
+            df[df['Variant'].astype(str) == selectedVariant]
+            if (selectedVariant != 'All variants' and 'Variant' in df.columns)
+            else df
+        )
+
+        self._currentLimitSets = extractLimitSets(variantDf)
         prevMode = self.workspace.getSelectedLimitMode()
         preserveMode = not prevMode.startswith(LIMIT_SET_PREFIX)
         self.workspace.updateLimitSets(self._currentLimitSets, preserveMode=preserveMode)
         if preferredLimitMode:
             self.workspace.selectLimitMode(preferredLimitMode)
 
-        evalDf, _ = filterByLimitSet(df, self.workspace.getSelectedLimitMode(), self._currentLimitSets)
+        evalDf, _ = filterByLimitSet(variantDf, self.workspace.getSelectedLimitMode(), self._currentLimitSets)
         if not isCxCy and not evalDf.empty and 'Value' in evalDf.columns:
             lsl = float(evalDf['LSL'].iloc[-1]) if 'LSL' in evalDf.columns else None
             usl = float(evalDf['USL'].iloc[-1]) if 'USL' in evalDf.columns else None
@@ -186,12 +199,28 @@ class DataAnalyzerWindow(QMainWindow):
             return
 
         options = self.workspace.getPlotOptions()
-        selectedSite = options['site']
-        filteredDf = df if selectedSite == 'All sites' else df[df['Site'] == selectedSite]
+        selectedVariant = options['variant']
+        variantDf = (
+            df[df['Variant'].astype(str) == selectedVariant]
+            if (selectedVariant != 'All variants' and 'Variant' in df.columns)
+            else df
+        )
 
-        # Isolate specific limit set (e.g. LED ON vs OFF) before SN tracking, Raw table, stats and plot
-        selectedLimitMode = options['limitsMode']
-        filteredDf, effectiveLimitsMode = filterByLimitSet(filteredDf, selectedLimitMode, self._currentLimitSets)
+        # Keep LimitSets in sync with the currently chosen variant
+        newLimitSets = extractLimitSets(variantDf)
+        if newLimitSets != self._currentLimitSets:
+            self._currentLimitSets = newLimitSets
+            self.workspace.updateLimitSets(self._currentLimitSets, preserveMode=True)
+
+        selectedSite = options['site']
+        filteredDf = variantDf if selectedSite == 'All sites' else variantDf[variantDf['Site'] == selectedSite]
+
+        selectedLimitMode = self.workspace.getSelectedLimitMode()
+        filteredDf, effectiveLimitsMode = filterByLimitSet(
+            filteredDf,
+            selectedLimitMode,
+            self._currentLimitSets,
+        )
 
         snQuery = options['snQuery']
         onlySn = options['onlySn']
@@ -216,7 +245,7 @@ class DataAnalyzerWindow(QMainWindow):
             metrics = self.statsCalculator.calculate(filteredDf, limitsMode=effectiveLimitsMode)
             statValues, statStatuses, statTooltips = self.statsCalculator.formatForStatsPanel(metrics)
             self.sidebar.statsPanel.updateStats(statValues, statuses=statStatuses, tooltips=statTooltips)
-            
+
         else:
             self.sidebar.statsPanel.clear()
 
@@ -233,10 +262,11 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.setFigure(fig)
 
         totalTests = len(self.engine.getMeasurements())
+        varStatus = f', Variant: {selectedVariant}' if selectedVariant != 'All variants' else ''
         snStatus = f'  |  SN: {snQuery} ({"isolated" if onlySn else "highlighted"})' if snQuery else ''
         self.statusLabel.setText(
             f'Tests: {totalTests:,}  |  Selected: {self._selectedTestName}  |  '
-            f'Samples: {len(filteredDf):,} (Site: {selectedSite}){snStatus}'
+            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){snStatus}'
         )
 
     def _onClear(self):
@@ -267,5 +297,6 @@ class DataAnalyzerWindow(QMainWindow):
     def _onJumpToTest(self, testName:str, limitSetKey:str=''):
         if self.sidebar.selectTest(testName):
             self.workspace.resetSiteToAll()
+            self.workspace.resetVariantToAll()
             self._onTestSelected(testName, preferredLimitMode=limitSetKey)
             self.workspace.switchToPlotsTab()

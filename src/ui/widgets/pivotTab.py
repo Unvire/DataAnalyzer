@@ -110,7 +110,9 @@ class PivotTableModel(QAbstractTableModel):
         if col == 0:
             if role == Qt.ItemDataRole.DisplayRole:
                 text = str(rawVal)
-                return text if isSummaryRow else f'Site {text}'
+                if isSummaryRow:
+                    return text
+                return f'Site {text}' if self._result.rowMode.lower() == 'site' else text
             return None
 
         cellCnt = int(self._result.countMatrix[row, col - 1]) if isTestCell else 0
@@ -136,13 +138,18 @@ class PivotTableModel(QAbstractTableModel):
             testName = self._result.colLabels[col - 1]
             if not isSummaryRow:
                 fls = int(self._result.failMatrix[row, col - 1])
+                rowTitle = (
+                    f'Site {self._result.rowLabels[row]}'
+                    if self._result.rowMode.lower() == 'site'
+                    else f'Variant: {self._result.rowLabels[row]}'
+                )
                 extra = ''
                 if isMasked:
                     extra = f'\nMasked by Min n ≥ {self._result.minSamples}'
                 elif isLowN:
                     extra = '\n⚠ Low sample size — interpret with caution'
                 return (
-                    f'{testName}\nSite {self._result.rowLabels[row]}\n'
+                    f'{testName}\n{rowTitle}\n'
                     f'Samples: {cellCnt:,}  |  Fails: {fls:,}{extra}\n'
                     'Double-click to open test on Plots tab (All sites)'
                 )
@@ -336,6 +343,7 @@ class PivotTab(QWidget):
         self.viewModeCombo = QComboBox()
         self.viewModeCombo.addItems([
             'Heatmap: Site × Test',
+            'Heatmap: Variant × Test',
             'Overlay Comparison',
         ])
         self.viewModeCombo.setSizeAdjustPolicy(
@@ -360,7 +368,7 @@ class PivotTab(QWidget):
 
         self.colorByLabel = QLabel('Color:')
         self.colorByCombo = QComboBox()
-        self.colorByCombo.addItems(['Test (Position)', 'Site'])
+        self.colorByCombo.addItems(['Test (Position)', 'Site', 'Variant'])
         self.colorByCombo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -377,6 +385,15 @@ class PivotTab(QWidget):
         controlsRow2 = QHBoxLayout()
         controlsRow2.setSpacing(6)
 
+        self.variantLabel = QLabel('Variant:')
+        self.variantCombo = QComboBox()
+        self.variantCombo.addItem('All variants')
+        self.variantCombo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.variantCombo.setMinimumContentsLength(8)
+        self.variantCombo.view().setMinimumWidth(180)
+
         self.limitsLabel = QLabel('Limits:')
         self.limitsCombo = QComboBox()
         self.limitsCombo.addItems(['All', 'Newest', 'Oldest'])
@@ -386,11 +403,18 @@ class PivotTab(QWidget):
         self.minSamplesCombo.addItems(['1', '5', '10', '30', '50'])
         self.minSamplesCombo.setCurrentText('1')
         self.minSamplesCombo.setToolTip(
-            'Minimum sample count per Site × Test cell required for heatmap & averages.\n'
+            'Minimum sample count per cell required for heatmap & averages.\n'
             'Increase (e.g. 5 or 10) to mask low-count retest/branch steps.'
         )
 
-        for combo in (self.viewModeCombo,self.metricCombo, self.colorByCombo, self.limitsCombo, self.minSamplesCombo):
+        for combo in (
+            self.viewModeCombo,
+            self.metricCombo,
+            self.colorByCombo,
+            self.variantCombo,
+            self.limitsCombo,
+            self.minSamplesCombo,
+        ):
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.guideButton = QPushButton('? Guide')
@@ -403,6 +427,8 @@ class PivotTab(QWidget):
             reportTooltip='Generate Pivot Heatmap & Overlay report (HTML / PDF)',
         )
 
+        controlsRow2.addWidget(self.variantLabel)
+        controlsRow2.addWidget(self.variantCombo)
         controlsRow2.addWidget(self.limitsLabel)
         controlsRow2.addWidget(self.limitsCombo)
         controlsRow2.addWidget(self.minSamplesLabel)
@@ -415,7 +441,7 @@ class PivotTab(QWidget):
 
         self.plotView = PlotlyView(enablePointCard=False)
         self.plotView.showMessage(
-            'Enter a pattern on the left and check tests to compare across sites.'
+            'Enter a pattern on the left and check tests to compare across sites or variants.'
         )
 
         tableContainer = QWidget()
@@ -467,6 +493,7 @@ class PivotTab(QWidget):
         self.viewModeCombo.currentTextChanged.connect(self._onViewOptionsChanged)
         self.metricCombo.currentTextChanged.connect(self._recomputeView)
         self.colorByCombo.currentTextChanged.connect(self._recomputeView)
+        self.variantCombo.currentTextChanged.connect(self._recomputeView)
         self.limitsCombo.currentTextChanged.connect(self._recomputeView)
         self.minSamplesCombo.currentTextChanged.connect(self._recomputeView)
 
@@ -492,6 +519,7 @@ class PivotTab(QWidget):
             self.clear()
             return
 
+        self._updateVariantOptions(self._collectAllVariants(measurements))
         self._setControlsEnabled(True)
         if isTabActive:
             self.refreshIfNeeded()
@@ -709,12 +737,21 @@ class PivotTab(QWidget):
 
     def _updateOptionStates(self):
         hasData = bool(self._rawMeasurements)
-        isOverlay = 'Overlay' in self.viewModeCombo.currentText()
+        viewMode = self.viewModeCombo.currentText()
+        isOverlay = 'Overlay' in viewMode
+        isVariantHeatmap = 'Variant' in viewMode
         isCxCy = self._selectionIsAllCxCy()
         isSplit = self.splitLimitsCheckBox.isChecked()
 
         self.metricLabel.setEnabled(hasData and not isOverlay)
         self.metricCombo.setEnabled(hasData and not isOverlay)
+
+        self.variantLabel.setEnabled(hasData and not isVariantHeatmap)
+        self.variantCombo.setEnabled(hasData and not isVariantHeatmap)
+        if isVariantHeatmap:
+            self.variantCombo.setToolTip('Disabled in "Variant × Test" view — all variants are shown as rows.')
+        else:
+            self.variantCombo.setToolTip('Filter Pivot matrix and Overlay by product variant.')
 
         self.limitsLabel.setEnabled(hasData and not isSplit)
         self.limitsCombo.setEnabled(hasData and not isSplit)
@@ -759,12 +796,14 @@ class PivotTab(QWidget):
 
         self._syncMetricComboForSelection()
         viewMode = self.viewModeCombo.currentText()
+        rowMode = 'Variant' if 'Variant' in viewMode else 'Site'
+        variant = self.variantCombo.currentText()
         metric = self.metricCombo.currentText()
         limitsMode = 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText()
         minSamples = int(self.minSamplesCombo.currentText())
 
-        result = self._analyzer.analyzeMatrix(measurements=self._activeMeasurements, selectedTests=selectedTests,
-            metric=metric, limitsMode=limitsMode, minSamples=minSamples, splitMultiLimits=False)
+        result = self._analyzer.analyzeMatrix(measurements=self._activeMeasurements, selectedTests=selectedTests, metric=metric,
+            limitsMode=limitsMode, minSamples=minSamples, splitMultiLimits=False, rowMode=rowMode, variant=variant)
         self._lastResult = result
 
         if result.warningMessage:
@@ -782,15 +821,15 @@ class PivotTab(QWidget):
         self.exportBar.generateReportButton.setEnabled(hasTable)
 
         if 'Overlay' in viewMode:
-            fig = self._analyzer.createOverlayFigure(measurements=self._activeMeasurements, selectedTests=selectedTests,
-                limitsMode=limitsMode, colorBy=self.colorByCombo.currentText(), splitMultiLimits=False)
+            fig = self._analyzer.createOverlayFigure(measurements=self._activeMeasurements, selectedTests=selectedTests, limitsMode=limitsMode,
+                colorBy=self.colorByCombo.currentText(), splitMultiLimits=False, variant=variant)
             
         else:
             fig = self._analyzer.createHeatmapFigure(result)
 
         self.plotView.setFigure(fig)
         self.tableInfoLabel.setText(
-            f'Matrix: {len(result.rowLabels)} site(s) × {len(result.colLabels)} test(s)  '
+            f'Matrix: {len(result.rowLabels)} {rowMode.lower()}(s) × {len(result.colLabels)} test(s)  '
             '|  Double-click any test cell to inspect on Plots tab (All sites)'
         )
         self.statusMessageRequested.emit(
@@ -906,6 +945,7 @@ class PivotTab(QWidget):
         self.testListWidget.clear()
         self.testListWidget.blockSignals(False)
 
+        self._updateVariantOptions([])
         self.tableModel.clear()
         self.selectionInfoLabel.setText('Selected: 0 / 0')
         self.tableInfoLabel.setText('No data loaded')
@@ -914,3 +954,22 @@ class PivotTab(QWidget):
 
     def cleanup(self):
         self.plotView.cleanup()
+
+    def _updateVariantOptions(self, variants:list[str]):
+        current = self.variantCombo.currentText()
+        self.variantCombo.blockSignals(True)
+        self.variantCombo.clear()
+        self.variantCombo.addItem('All variants')
+        if len(variants) > 1:
+            self.variantCombo.addItems(variants)
+        idx = self.variantCombo.findText(current)
+        self.variantCombo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.variantCombo.blockSignals(False)
+
+    @staticmethod
+    def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
+        variants: set[str] = set()
+        for df in measurements.values():
+            if df is not None and not df.empty and 'Variant' in df.columns:
+                variants.update(df['Variant'].dropna().astype(str).unique().tolist())
+        return sorted(variants, key=naturalSortKey)

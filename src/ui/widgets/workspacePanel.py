@@ -90,6 +90,15 @@ class WorkspacePanel(QWidget):
         self.siteComboBox.addItem('All sites')
         self.siteComboBox.setMinimumWidth(100)
 
+        self.variantLabel = QLabel('Variant:')
+        self.variantComboBox = QComboBox()
+        self.variantComboBox.addItem('All variants')
+        self.variantComboBox.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.variantComboBox.setMinimumContentsLength(8)
+        self.variantComboBox.view().setMinimumWidth(180)
+
         self.orderByLabel = QLabel('Sorting:')
         self.orderByComboBox = QComboBox()
         self.orderByComboBox.addItems(['Date', 'Sites'])
@@ -103,7 +112,7 @@ class WorkspacePanel(QWidget):
         self.limitsComboBox.view().setMinimumWidth(250)
         self.updateLimitSets([])
 
-        for combo in [self.plotTypeComboBox, self.siteComboBox, self.orderByComboBox, self.limitsComboBox]:
+        for combo in [self.plotTypeComboBox, self.siteComboBox, self.orderByComboBox, self.limitsComboBox, self.variantComboBox]:
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.valuesInLimitsButton = QPushButton('Only in limits')
@@ -124,6 +133,8 @@ class WorkspacePanel(QWidget):
         controlsRow.addWidget(self.plotTypeComboBox)
         controlsRow.addWidget(self.siteLabel)
         controlsRow.addWidget(self.siteComboBox)
+        controlsRow.addWidget(self.variantLabel)
+        controlsRow.addWidget(self.variantComboBox)
         controlsRow.addWidget(self.orderByLabel)
         controlsRow.addWidget(self.orderByComboBox)
         controlsRow.addWidget(self.limitsLabel)
@@ -266,6 +277,8 @@ class WorkspacePanel(QWidget):
         self.yieldParetoTab.generateReportRequested.connect(self.generateYieldReportRequested.emit)
         self.pivotTab.generateReportRequested.connect(self.generatePivotReportRequested.emit)
 
+        self.variantComboBox.currentTextChanged.connect(self._emitOptionsChanged)
+
     def _onTabChanged(self, index: int):
         if index == self._rawTabIndex and self._rawDataDirty:
             self._flushPendingRawData()
@@ -406,6 +419,8 @@ class WorkspacePanel(QWidget):
             self.snFilterLabel.setEnabled(False)
             self.snFilterEdit.setEnabled(False)
             self.onlySnButton.setEnabled(False)
+            self.variantLabel.setEnabled(False)
+            self.variantComboBox.setEnabled(False)
             return
 
         self.siteLabel.setEnabled(True)
@@ -417,6 +432,8 @@ class WorkspacePanel(QWidget):
         self.snFilterLabel.setEnabled(True)
         self.snFilterEdit.setEnabled(True)
         self.onlySnButton.setEnabled(True)
+        self.variantLabel.setEnabled(True) 
+        self.variantComboBox.setEnabled(True)
 
         if self._isCxCy:
             self.plotTypeLabel.setEnabled(False)
@@ -607,3 +624,27 @@ class WorkspacePanel(QWidget):
     def getSelectedLimitMode(self) -> str:
         data = self.limitsComboBox.currentData()
         return str(data) if data else (self.limitsComboBox.currentText() or 'All')
+
+    def updateVariants(self, variants:list[str]):
+        current = self.variantComboBox.currentText()
+        self.variantComboBox.blockSignals(True)
+        self.variantComboBox.clear()
+        self.variantComboBox.addItem('All variants')
+        if len(variants) > 1:
+            self.variantComboBox.addItems(sorted(variants))
+            
+        idx = self.variantComboBox.findText(current)
+        self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
+        self.variantComboBox.blockSignals(False)
+
+        if len(variants) == 1:
+            self.variantComboBox.setToolTip(f'Single variant in this test: {variants[0]}')
+        elif len(variants) > 1:
+            self.variantComboBox.setToolTip(f'{len(variants)} variants detected — pick one to isolate.')
+        else:
+            self.variantComboBox.setToolTip('Filter by product variant.')
+
+    def resetVariantToAll(self):
+        self.variantComboBox.blockSignals(True)
+        self.variantComboBox.setCurrentIndex(0)
+        self.variantComboBox.blockSignals(False)

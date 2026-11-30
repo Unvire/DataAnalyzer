@@ -281,6 +281,15 @@ class YieldParetoTab(QWidget):
         self.siteComboBox.addItem('All sites')
         self.siteComboBox.setMinimumWidth(95)
 
+        self.variantLabel = QLabel('Variant:')
+        self.variantComboBox = QComboBox()
+        self.variantComboBox.addItem('All variants')
+        self.variantComboBox.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.variantComboBox.setMinimumContentsLength(8)
+        self.variantComboBox.view().setMinimumWidth(180)
+
         self.limitsLabel = QLabel('Limits:')
         self.limitsComboBox = QComboBox()
         self.limitsComboBox.addItems(['All', 'Newest', 'Oldest'])
@@ -290,7 +299,7 @@ class YieldParetoTab(QWidget):
         self.topNComboBox.addItems(['15', '20', '30', '50', 'All'])
         self.topNComboBox.setCurrentText('20')
 
-        for combo in (self.chartModeComboBox, self.siteComboBox, self.limitsComboBox, self.topNComboBox):
+        for combo in (self.chartModeComboBox, self.siteComboBox, self.limitsComboBox, self.topNComboBox, self.variantComboBox):
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.exportBar = ExportActionsBar(
@@ -312,6 +321,8 @@ class YieldParetoTab(QWidget):
         controlsRow.addWidget(self.chartModeComboBox)
         controlsRow.addWidget(self.siteLabel)
         controlsRow.addWidget(self.siteComboBox)
+        controlsRow.addWidget(self.variantLabel)
+        controlsRow.addWidget(self.variantComboBox)
         controlsRow.addWidget(self.limitsLabel)
         controlsRow.addWidget(self.limitsComboBox)
         controlsRow.addWidget(self.topNLabel)
@@ -467,6 +478,8 @@ class YieldParetoTab(QWidget):
 
         self.splitLimitsButton.toggled.connect(self._onSplitLimitsToggled)
 
+        self.variantComboBox.currentTextChanged.connect(self._onAnalysisParamsChanged)
+
     def setMeasurements(self, measurements:dict[str, pd.DataFrame], isTabActive:bool, resetExcluded:bool=False):
         self._measurements = measurements
         self._rawResult = None
@@ -480,6 +493,9 @@ class YieldParetoTab(QWidget):
         allSites = self._collectAllSites(measurements)
         self._updateSiteOptions(allSites)
         self._setControlsEnabled(bool(measurements))
+
+        allVariants = self._collectAllVariants(measurements)
+        self._updateVariantOptions(allVariants)
 
         if not measurements:
             self.clear()
@@ -870,7 +886,8 @@ class YieldParetoTab(QWidget):
 
     def _setControlsEnabled(self, enabled: bool):
         widgetList = [self.chartModeLabel, self.chartModeComboBox, self.siteLabel, self.siteComboBox, self.limitsLabel, self.limitsComboBox, 
-            self.topNLabel, self.topNComboBox, self.searchEdit, self.regexButton, self.onlyFailingButton, self.splitLimitsButton]
+            self.topNLabel, self.topNComboBox, self.searchEdit, self.regexButton, self.onlyFailingButton, self.splitLimitsButton,
+            self.variantComboBox, self.variantLabel]
         
         for widget in widgetList:
             widget.setEnabled(enabled)
@@ -916,6 +933,8 @@ class YieldParetoTab(QWidget):
         self.splitLimitsButton.setChecked(False)
         self.splitLimitsButton.blockSignals(False)
 
+        self._updateVariantOptions([])
+
         self._updateRestoreButton()
 
         for key in self._kpiLabels:
@@ -954,3 +973,23 @@ class YieldParetoTab(QWidget):
         if self._lastResult is not None and displayTestName in self._lastResult.testSources:
             return self._lastResult.testSources[displayTestName]
         return displayTestName, ''
+
+    def _updateVariantOptions(self, variants:list[str]):
+     current = self.variantComboBox.currentText()
+     self.variantComboBox.blockSignals(True)
+     self.variantComboBox.clear()
+     self.variantComboBox.addItem('All variants')
+     if len(variants) > 1:
+         self.variantComboBox.addItems(variants)
+
+     idx = self.variantComboBox.findText(current)
+     self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
+     self.variantComboBox.blockSignals(False)
+
+    @staticmethod
+    def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
+        variants: set[str] = set()
+        for df in measurements.values():
+            if df is not None and not df.empty and 'Variant' in df.columns:
+                variants.update(df['Variant'].dropna().astype(str).unique().tolist())
+        return sorted(variants)
