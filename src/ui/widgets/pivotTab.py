@@ -797,7 +797,7 @@ class PivotTab(QWidget):
         self._syncMetricComboForSelection()
         viewMode = self.viewModeCombo.currentText()
         rowMode = 'Variant' if 'Variant' in viewMode else 'Site'
-        variant = self.variantCombo.currentText()
+        variant = self._getSelectedVariant()
         metric = self.metricCombo.currentText()
         limitsMode = 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText()
         minSamples = int(self.minSamplesCombo.currentText())
@@ -955,17 +955,29 @@ class PivotTab(QWidget):
     def cleanup(self):
         self.plotView.cleanup()
 
-    def _updateVariantOptions(self, variants:list[str]):
-        current = self.variantCombo.currentText()
+    def _updateVariantOptions(self, variants: list[str]):
+        previousKey = self._getSelectedVariant()
+
         self.variantCombo.blockSignals(True)
         self.variantCombo.clear()
-        self.variantCombo.addItem('All variants')
-        if len(variants) > 1:
-            self.variantCombo.addItems(variants)
-        idx = self.variantCombo.findText(current)
-        self.variantCombo.setCurrentIndex(idx if idx >= 0 else 0)
+
+        if len(variants) == 1:
+            self.variantCombo.addItem(variants[0], userData='All variants')
+            self.variantCombo.setCurrentIndex(0)
+            self.variantCombo.setToolTip(f'Single variant in loaded batch: {variants[0]}')
+        else:
+            self.variantCombo.addItem('All variants', userData='All variants')
+            for variant in variants:
+                self.variantCombo.addItem(variant, userData=variant)
+            idx = self.variantCombo.findData(previousKey)
+            self.variantCombo.setCurrentIndex(idx if idx >= 0 else 0)
+
         self.variantCombo.blockSignals(False)
 
+    def _getSelectedVariant(self) -> str:
+        data = self.variantCombo.currentData()
+        return str(data) if data else (self.variantCombo.currentText() or 'All variants')
+    
     @staticmethod
     def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
         variants: set[str] = set()

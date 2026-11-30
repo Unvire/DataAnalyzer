@@ -509,6 +509,7 @@ class WorkspacePanel(QWidget):
         return {
             'site': self.siteComboBox.currentText(),
             'plotType': self.plotTypeComboBox.currentText(),
+            'variant': self.getSelectedVariant(),
             'orderBy': self.orderByComboBox.currentText(),
             'limits': limitMode,
             'limitsMode': limitMode,
@@ -625,24 +626,36 @@ class WorkspacePanel(QWidget):
         data = self.limitsComboBox.currentData()
         return str(data) if data else (self.limitsComboBox.currentText() or 'All')
 
-    def updateVariants(self, variants:list[str]):
-        current = self.variantComboBox.currentText()
+    def updateVariants(self, variants: list[str]):
+        previousKey = self.getSelectedVariant()
+        uniqueVariants = sorted(variants)
+
         self.variantComboBox.blockSignals(True)
         self.variantComboBox.clear()
-        self.variantComboBox.addItem('All variants')
-        if len(variants) > 1:
-            self.variantComboBox.addItems(sorted(variants))
-            
-        idx = self.variantComboBox.findText(current)
-        self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
+
+        if len(uniqueVariants) == 1:
+            soleVariant = uniqueVariants[0]
+            self.variantComboBox.addItem(soleVariant, userData='All variants')
+            self.variantComboBox.setCurrentIndex(0)
+            self.variantComboBox.setToolTip(f'Single variant in this test: {soleVariant}')
+        else:
+            self.variantComboBox.addItem('All variants', userData='All variants')
+            for variant in uniqueVariants:
+                self.variantComboBox.addItem(variant, userData=variant)
+            idx = self.variantComboBox.findData(previousKey)
+            self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
+            if len(uniqueVariants) > 1:
+                self.variantComboBox.setToolTip(
+                    f'{len(uniqueVariants)} variants detected — pick one to isolate.'
+                )
+            else:
+                self.variantComboBox.setToolTip('Filter by product variant.')
+
         self.variantComboBox.blockSignals(False)
 
-        if len(variants) == 1:
-            self.variantComboBox.setToolTip(f'Single variant in this test: {variants[0]}')
-        elif len(variants) > 1:
-            self.variantComboBox.setToolTip(f'{len(variants)} variants detected — pick one to isolate.')
-        else:
-            self.variantComboBox.setToolTip('Filter by product variant.')
+    def getSelectedVariant(self) -> str:
+        data = self.variantComboBox.currentData()
+        return str(data) if data else (self.variantComboBox.currentText() or 'All variants')
 
     def resetVariantToAll(self):
         self.variantComboBox.blockSignals(True)

@@ -975,16 +975,28 @@ class YieldParetoTab(QWidget):
         return displayTestName, ''
 
     def _updateVariantOptions(self, variants:list[str]):
-     current = self.variantComboBox.currentText()
-     self.variantComboBox.blockSignals(True)
-     self.variantComboBox.clear()
-     self.variantComboBox.addItem('All variants')
-     if len(variants) > 1:
-         self.variantComboBox.addItems(variants)
+        previousKey = self._getSelectedVariant()
 
-     idx = self.variantComboBox.findText(current)
-     self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
-     self.variantComboBox.blockSignals(False)
+        self.variantComboBox.blockSignals(True)
+        self.variantComboBox.clear()
+
+        if len(variants) == 1:
+            self.variantComboBox.addItem(variants[0], userData='All variants')
+            self.variantComboBox.setCurrentIndex(0)
+            self.variantComboBox.setToolTip(f'Single variant in loaded batch: {variants[0]}')
+        else:
+            self.variantComboBox.addItem('All variants', userData='All variants')
+            for variant in variants:
+                self.variantComboBox.addItem(variant, userData=variant)
+            idx = self.variantComboBox.findData(previousKey)
+            self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
+            self.variantComboBox.setToolTip('Filter Yield & Pareto by product variant.')
+
+        self.variantComboBox.blockSignals(False)
+
+    def _getSelectedVariant(self) -> str:
+        data = self.variantComboBox.currentData()
+        return str(data) if data else (self.variantComboBox.currentText() or 'All variants')
 
     @staticmethod
     def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
