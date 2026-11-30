@@ -1005,3 +1005,22 @@ class YieldParetoTab(QWidget):
             if df is not None and not df.empty and 'Variant' in df.columns:
                 variants.update(df['Variant'].dropna().astype(str).unique().tolist())
         return sorted(variants)
+
+    def getSummaryDataFrame(self) -> pd.DataFrame|None:
+        return self._lastResult.summaryDf if self._lastResult is not None else None
+
+    def getReportContext(self) -> dict|None:
+        if self._lastResult is None:
+            return None
+        topNText = self.topNComboBox.currentText()
+        return {
+            'result': self._lastResult,
+            'visibleDf': self.tableModel.getFilteredDataFrame(),
+            'chartMode': self.chartModeComboBox.currentText(),
+            'topN': None if topNText == 'All' else int(topNText),
+            'site': self.siteComboBox.currentText(),
+            'variant': self._getSelectedVariant(),
+            'limitsMode': self.limitsComboBox.currentText(),
+            'splitMultiLimits': self.splitLimitsButton.isChecked(),
+            'excludedTests': sorted(self._excludedTests),
+        }

@@ -985,3 +985,26 @@ class PivotTab(QWidget):
             if df is not None and not df.empty and 'Variant' in df.columns:
                 variants.update(df['Variant'].dropna().astype(str).unique().tolist())
         return sorted(variants, key=naturalSortKey)
+
+    def getReportContext(self) -> dict|None:
+        selectedTests = self._getOrderedSelectedTests()
+        if not self._rawMeasurements or not selectedTests:
+            return None
+        
+        if self._lastResult is not None and self._lastResult.warningMessage:
+            return None
+        
+        viewMode = self.viewModeCombo.currentText()
+        return {
+            'activeMeasurements': self._activeMeasurements,
+            'selectedTests': selectedTests,
+            'viewMode': viewMode,
+            'metric': self.metricCombo.currentText(),
+            'overlayColorBy': self.colorByCombo.currentText(),
+            'rowMode': 'Variant' if 'Variant' in viewMode else 'Site',
+            'variant': self._getSelectedVariant(),
+            'limitsMode': 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText(),
+            'minSamples': int(self.minSamplesCombo.currentText()),
+            'splitMultiLimits': self.splitLimitsCheckBox.isChecked(),
+            'isCxCy': self._selectionIsAllCxCy(),
+        }

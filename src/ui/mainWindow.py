@@ -10,6 +10,8 @@ from src.ui.widgets.workspacePanel import WorkspacePanel
 from src.ui.workers import LogLoaderWorker
 from src.processCalculator import ProcessParameterCalculator
 from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, filterByLimitSet
+from src.ui.reportCoordinator import ReportCoordinator
+from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
 
 
 class DataAnalyzerWindow(QMainWindow):
@@ -30,6 +32,8 @@ class DataAnalyzerWindow(QMainWindow):
         self._lastFolderPath = ''
         self._lastLoadWasAppend = False
         self._currentLimitSets: list[LimitSetOption] = []
+
+        self.reportCoordinator = ReportCoordinator(self)
 
         self._buildUi()
         self._bindEvents()
@@ -66,6 +70,11 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.plotOptionsChanged.connect(self._refreshCurrentView)
         self.workspace.statusMessageRequested.connect(self.statusLabel.setText)
         self.workspace.jumpToTestRequested.connect(self._onJumpToTest)
+
+        self.workspace.generatePlotReportRequested.connect(self._onGeneratePlotReport)
+        self.workspace.generateYieldReportRequested.connect(self._onGenerateYieldReport)
+        self.workspace.generatePivotReportRequested.connect(self._onGeneratePivotReport)
+        self.reportCoordinator.statusMessage.connect(self.statusLabel.setText)
 
     def _onProcessorChanged(self, processorName:str):
         self._selectedProcessorType = processorName
@@ -291,6 +300,8 @@ class DataAnalyzerWindow(QMainWindow):
     def closeEvent(self, event):
         if self._loaderWorker is not None and self._loaderWorker.isRunning():
             self._loaderWorker.wait(2000)
+
+        self.reportCoordinator.cleanup()
         self.workspace.cleanup()
         super().closeEvent(event)
 
@@ -300,3 +311,64 @@ class DataAnalyzerWindow(QMainWindow):
             self.workspace.resetVariantToAll()
             self._onTestSelected(testName, preferredLimitMode=limitSetKey)
             self.workspace.switchToPlotsTab()
+
+    def _onGeneratePlotReport(self):
+        measurements = self.engine.getMeasurements()
+        if not measurements:
+            return
+
+        dialog = PlotsReportDialog(
+            measurements=measurements,
+            currentTestName=self._selectedTestName,
+            currentOptions=self.workspace.getPlotOptions(),
+            currentLimitSets=self._currentLimitSets,
+            processorType=self._loadedProcessorType,
+            batchSummaryDf=self.workspace.yieldParetoTab.getSummaryDataFrame(),
+            parent=self,
+        )
+
+        if dialog.exec() == PlotsReportDialog.DialogCode.Accepted:
+            self.reportCoordinator.runPlotsReport(
+                measurements=measurements,
+                config=dialog.getConfig(),
+                outputFormat=dialog.getOutputFormat(),
+                openAfter=dialog.shouldOpenAfter(),
+            )
+
+    def _onGenerateYieldReport(self):
+        ctx = self.workspace.yieldParetoTab.getReportContext()
+        if ctx is None:
+            QMessageBox.information(
+                self,
+                'Yield & Pareto Not Ready',
+                'Wait for Yield & Pareto analysis to finish before generating the report.',
+            )
+            return
+
+        dialog = YieldReportDialog(context=ctx, processorType=self._loadedProcessorType, parent=self)
+        if dialog.exec() == YieldReportDialog.DialogCode.Accepted:
+            self.reportCoordinator.runYieldReport(
+                context=ctx,
+                config=dialog.getConfig(),
+                outputFormat=dialog.getOutputFormat(),
+                openAfter=dialog.shouldOpenAfter(),
+            )
+
+    def _onGeneratePivotReport(self):
+        ctx = self.workspace.pivotTab.getReportContext()
+        if ctx is None:
+            QMessageBox.information(
+                self,
+                'No Pivot Selection',
+                'Select at least one homogeneous group of tests on the Pivot tab first.',
+            )
+            return
+
+        dialog = PivotReportDialog(context=ctx, processorType=self._loadedProcessorType, parent=self)
+        if dialog.exec() == PivotReportDialog.DialogCode.Accepted:
+            self.reportCoordinator.runPivotReport(
+                context=ctx,
+                config=dialog.getConfig(),
+                outputFormat=dialog.getOutputFormat(),
+                openAfter=dialog.shouldOpenAfter(),
+            )
