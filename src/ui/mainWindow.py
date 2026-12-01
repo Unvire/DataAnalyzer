@@ -352,6 +352,7 @@ class DataAnalyzerWindow(QMainWindow):
                 config=dialog.getConfig(),
                 outputFormat=dialog.getOutputFormat(),
                 openAfter=dialog.shouldOpenAfter(),
+                measurements=self.engine.getMeasurements(),
             )
 
     def _onGeneratePivotReport(self):

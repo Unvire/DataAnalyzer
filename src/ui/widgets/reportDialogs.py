@@ -12,9 +12,17 @@ from PySide6.QtWidgets import (
 
 from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption
 from src.measurementEngine import MeasurementEngine
-from src.pivotAnalyzer import PivotAnalyzer
+from src.pivotAnalyzer import PivotAnalyzer, naturalSortKey
 from src.processCalculator import ProcessParameterCalculator
 from src.reportBuilder import PivotReportConfig, PlotsReportConfig, YieldReportConfig
+
+
+def _collectSortedVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
+    found: set[str] = set()
+    for df in measurements.values():
+        if df is not None and not df.empty and 'Variant' in df.columns:
+            found.update(df['Variant'].dropna().astype(str).unique().tolist())
+    return sorted(found, key=naturalSortKey)
 
 
 class _ReportOutputSection(QGroupBox):
@@ -53,7 +61,7 @@ class _ReportOutputSection(QGroupBox):
         form.addRow('Notes:', self.notesEdit)
         form.addRow('Format:', formatRow)
 
-    def getTitle(self, fallback:str) -> str:
+    def getTitle(self, fallback: str) -> str:
         return self.titleEdit.text().strip() or fallback
 
     def getNotes(self) -> str:
@@ -73,6 +81,7 @@ class PlotsReportDialog(QDialog):
       - Selected Tests multi-test report
       - Serial Number report (highlighted or isolated + measurements table)
       - In-Limits Only (trimmed stats recalculation)
+      - Variant selection + Split by Variant / Per-Variant breakdown
     """
 
     def __init__(self, measurements:dict[str, pd.DataFrame], currentTestName:str, currentOptions:dict, currentLimitSets:list[LimitSetOption],
@@ -80,10 +89,11 @@ class PlotsReportDialog(QDialog):
 
         super().__init__(parent)
         self.setWindowTitle('Generate Test Report (Plots)')
-        self.resize(840, 620)
+        self.resize(860, 660)
 
         self._measurements = measurements
         self._allTestNames = list(measurements.keys())
+        self._allVariants = _collectSortedVariants(measurements)
         self._cxcyTests = {
             name for name, df in measurements.items()
             if df is not None and MeasurementEngine.isCxCyDataFrame(df)
@@ -93,20 +103,20 @@ class PlotsReportDialog(QDialog):
         self._currentLimitSets = currentLimitSets
         self._processorType = processorType
         self._batchSummaryDf = batchSummaryDf
-        self._checkedTests: set[str] = {currentTestName} if currentTestName in measurements else set()
+        self._checkedTests: set[str] = set(self._allTestNames)
         self._quickMetricsCache: dict[str, tuple[int, float | None]] | None = None
 
         self._buildUi()
         self._bindEvents()
         self._populateTestList()
         self._syncLimitOptions()
+        self._updateVariantControls()
 
     def _buildUi(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
-        # ---- Top preset bar ----
         presetRow = QHBoxLayout()
         presetRow.setSpacing(6)
         presetRow.addWidget(QLabel('Preset:'))
@@ -122,7 +132,6 @@ class PlotsReportDialog(QDialog):
         presetRow.addStretch(1)
         root.addLayout(presetRow)
 
-        # ---- Main 2-column body ----
         columns = QHBoxLayout()
         columns.setSpacing(10)
 
@@ -170,11 +179,11 @@ class PlotsReportDialog(QDialog):
         testsLayout.addWidget(self.selInfoLabel)
         testsLayout.addWidget(self.testList, 1)
 
-        # Right column: Charts, Metrics, Filters, SN, Output
+        # Right column: Charts, Metrics, Variant, SN, Output
         rightCol = QVBoxLayout()
         rightCol.setSpacing(8)
 
-        chartsGroup = QGroupBox('Charts & metrics')
+        chartsGroup = QGroupBox('Charts, metrics & filters')
         chartsLayout = QVBoxLayout(chartsGroup)
         chartsLayout.setContentsMargins(10, 8, 10, 8)
         chartsLayout.setSpacing(6)
@@ -198,6 +207,18 @@ class PlotsReportDialog(QDialog):
         self.metricsCombo.addItem('Basic MSA (Yield, Limits, Mean, Sigma, Cp/Cpk/Pp/Ppk)', userData='msa')
         self.metricsCombo.addItem('Full Diagnostics (All StatsPanel indicators)', userData='full')
 
+        self.variantCombo = QComboBox()
+        if len(self._allVariants) == 1:
+            self.variantCombo.addItem(self._allVariants[0], userData='All variants')
+        else:
+            self.variantCombo.addItem('All variants', userData='All variants')
+            for varName in self._allVariants:
+                self.variantCombo.addItem(varName, userData=varName)
+        initVar = self._currentOptions.get('variant', 'All variants')
+        idxVar = self.variantCombo.findData(initVar)
+        if idxVar >= 0:
+            self.variantCombo.setCurrentIndex(idxVar)
+
         self.limitsCombo = QComboBox()
         self.orderByCombo = QComboBox()
         self.orderByCombo.addItems(['Date', 'Sites'])
@@ -210,20 +231,31 @@ class PlotsReportDialog(QDialog):
         self.logScaleCombo.addItem('Force Linear', userData='off')
         self.logScaleCombo.addItem('Force Log Scale', userData='on')
 
-        for combo in (self.metricsCombo, self.limitsCombo, self.orderByCombo, self.logScaleCombo):
+        for combo in (self.metricsCombo, self.variantCombo, self.limitsCombo, self.orderByCombo, self.logScaleCombo):
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.splitByVariantCheck = QCheckBox('Split multi-variant tests into separate sections')
+        self.splitByVariantCheck.setChecked(False)
+        self.splitByVariantCheck.setToolTip(
+            'Generate dedicated statistics & charts for each product variant instead of combining them.'
+        )
+
+        self.variantBreakdownCheck = QCheckBox('Include per-variant metrics table inside multi-variant cards')
+        self.variantBreakdownCheck.setChecked(True)
 
         self.inLimitsCheck = QCheckBox('Only in-limits values (recalculate stats without outliers)')
         self.inLimitsCheck.setChecked(bool(self._currentOptions.get('valuesInLimits', False)))
 
         optsForm.addRow('Metrics:', self.metricsCombo)
+        optsForm.addRow('Variant:', self.variantCombo)
         optsForm.addRow('Limits:', self.limitsCombo)
         optsForm.addRow('Sequence sort:', self.orderByCombo)
         optsForm.addRow('Y-axis scale:', self.logScaleCombo)
         chartsLayout.addLayout(optsForm)
+        chartsLayout.addWidget(self.splitByVariantCheck)
+        chartsLayout.addWidget(self.variantBreakdownCheck)
         chartsLayout.addWidget(self.inLimitsCheck)
 
-        # Serial Number group
         snGroup = QGroupBox('Serial Number tracking (optional)')
         snLayout = QVBoxLayout(snGroup)
         snLayout.setContentsMargins(10, 8, 10, 8)
@@ -245,16 +277,14 @@ class PlotsReportDialog(QDialog):
         snLayout.addWidget(self.snEdit)
         snLayout.addLayout(snFlags)
 
-        # Active filters info
         siteTxt = self._currentOptions.get('site', 'All sites')
-        varTxt = self._currentOptions.get('variant', 'All variants')
-        filterInfo = QLabel(f'Active filters from Plots tab:  Site = {siteTxt}  |  Variant = {varTxt}')
+        filterInfo = QLabel(f'Active Site filter from Plots tab:  {siteTxt}')
         filterInfo.setStyleSheet('font-size: 11px;')
 
         defaultTitle = (
             f'MSA Report — {self._currentTestName}'
-            if self._currentTestName
-            else 'Test Analysis Report'
+            if len(self._allTestNames) == 1 and self._currentTestName
+            else f'Test Analysis Report ({len(self._allTestNames)} tests)'
         )
         self.outputSection = _ReportOutputSection(defaultTitle)
 
@@ -268,7 +298,6 @@ class PlotsReportDialog(QDialog):
         columns.addLayout(rightCol, 6)
         root.addLayout(columns, 1)
 
-        # ---- Bottom buttons ----
         self.buttonBox = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -288,6 +317,9 @@ class PlotsReportDialog(QDialog):
         self.regexBtn.toggled.connect(self._populateTestList)
         self.testList.itemChanged.connect(self._onTestItemChanged)
 
+        self.variantCombo.currentIndexChanged.connect(self._onVariantChanged)
+        self.splitByVariantCheck.toggled.connect(self._updateVariantControls)
+
         self.selCurrentBtn.clicked.connect(self._selectCurrentOnly)
         self.selFailingBtn.clicked.connect(self._selectFailingTests)
         self.selLowPpkBtn.clicked.connect(self._selectLowPpkTests)
@@ -297,9 +329,36 @@ class PlotsReportDialog(QDialog):
         self.buttonBox.accepted.connect(self._onAccept)
         self.buttonBox.rejected.connect(self.reject)
 
-    def _applyPreset(self, preset:str):
+    def _getSelectedVariant(self) -> str:
+        data = self.variantCombo.currentData()
+        return str(data) if data else 'All variants'
+
+    def _onVariantChanged(self, *_):
+        self._quickMetricsCache = None
+        self._updateVariantControls()
+
+    def _updateVariantControls(self, *_):
+        hasMultiple = len(self._allVariants) > 1
+        isAllSelected = self._getSelectedVariant() == 'All variants'
+        canSplit = hasMultiple and isAllSelected
+
+        self.splitByVariantCheck.setVisible(hasMultiple)
+        self.splitByVariantCheck.setEnabled(canSplit)
+        if not canSplit and self.splitByVariantCheck.isChecked():
+            self.splitByVariantCheck.blockSignals(True)
+            self.splitByVariantCheck.setChecked(False)
+            self.splitByVariantCheck.blockSignals(False)
+
+        canBreakdown = canSplit and not self.splitByVariantCheck.isChecked()
+        self.variantBreakdownCheck.setVisible(hasMultiple)
+        self.variantBreakdownCheck.setEnabled(canBreakdown)
+
+    def _applyPreset(self, preset: str):
         if preset == 'msa':
-            self._selectCurrentOnly()
+            if not self._checkedTests:
+                self._checkedTests = set(self._allTestNames)
+                self._populateTestList()
+                self._syncLimitOptions()
             self.seqCheck.setChecked(True)
             self.capCheck.setChecked(True)
             self.boxCheck.setChecked(False)
@@ -308,7 +367,9 @@ class PlotsReportDialog(QDialog):
             self.onlySnCheck.setChecked(False)
             self.snTableCheck.setChecked(False)
             self.outputSection.titleEdit.setText(
-                f'Customer MSA — {self._currentTestName}' if self._currentTestName else 'Customer MSA Report'
+                f'Customer MSA — {self._currentTestName}'
+                if len(self._checkedTests) == 1 and self._currentTestName in self._checkedTests
+                else 'Customer MSA Report'
             )
 
         elif preset == 'multi':
@@ -380,6 +441,7 @@ class PlotsReportDialog(QDialog):
         name = item.data(Qt.ItemDataRole.UserRole)
         if not name:
             return
+        
         if item.checkState() == Qt.CheckState.Checked:
             self._checkedTests.add(name)
         else:
@@ -436,12 +498,15 @@ class PlotsReportDialog(QDialog):
         self._populateTestList()
         self._syncLimitOptions()
 
-    def _ensureQuickMetrics(self) -> dict[str, tuple[int, float | None]]:
+    def _ensureQuickMetrics(self) -> dict[str, tuple[int, float|None]]:
         if self._quickMetricsCache is not None:
             return self._quickMetricsCache
 
-        cache: dict[str, tuple[int, float | None]] = {}
-        if self._batchSummaryDf is not None and not self._batchSummaryDf.empty:
+        selectedVar = self._getSelectedVariant()
+        sameAsTabVar = selectedVar == self._currentOptions.get('variant', 'All variants')
+
+        cache: dict[str, tuple[int, float|None]] = {}
+        if sameAsTabVar and self._batchSummaryDf is not None and not self._batchSummaryDf.empty:
             for _, row in self._batchSummaryDf.iterrows():
                 tName = str(row['TestName'])
                 if tName in self._measurements:
@@ -456,7 +521,6 @@ class PlotsReportDialog(QDialog):
         try:
             calc = ProcessParameterCalculator()
             site = self._currentOptions.get('site', 'All sites')
-            variant = self._currentOptions.get('variant', 'All variants')
             limits = self._currentOptions.get('limitsMode', 'All')
             if limits.startswith(LIMIT_SET_PREFIX):
                 limits = 'All'
@@ -465,8 +529,8 @@ class PlotsReportDialog(QDialog):
                 if df is None or df.empty:
                     continue
                 sub = df
-                if variant != 'All variants' and 'Variant' in sub.columns:
-                    sub = sub[sub['Variant'].astype(str) == variant]
+                if selectedVar != 'All variants' and 'Variant' in sub.columns:
+                    sub = sub[sub['Variant'].astype(str) == selectedVar]
                 if site != 'All sites' and 'Site' in sub.columns:
                     sub = sub[sub['Site'].astype(str) == site]
                 if sub.empty:
@@ -535,7 +599,9 @@ class PlotsReportDialog(QDialog):
             chartTypes=chartTypes or ['Sequence'],
             metricsMode=str(self.metricsCombo.currentData() or 'msa'),
             site=self._currentOptions.get('site', 'All sites'),
-            variant=self._currentOptions.get('variant', 'All variants'),
+            variant=self._getSelectedVariant(),
+            splitByVariant=self.splitByVariantCheck.isChecked() and self.splitByVariantCheck.isEnabled(),
+            includeVariantBreakdown=self.variantBreakdownCheck.isChecked() and self.variantBreakdownCheck.isEnabled(),
             limitsMode=str(self.limitsCombo.currentData() or 'All'),
             orderBy=self.orderByCombo.currentText(),
             logScaleMode=str(self.logScaleCombo.currentData() or 'auto'),
@@ -556,7 +622,7 @@ class PlotsReportDialog(QDialog):
 class YieldReportDialog(QDialog):
     """Contextual report dialog for the Yield & Pareto tab."""
 
-    def __init__(self, context: dict, processorType: str = '', parent=None):
+    def __init__(self, context:dict, processorType:str='', parent=None):
         super().__init__(parent)
         self.setWindowTitle('Generate Yield & Pareto Report')
         self.resize(520, 480)
@@ -574,9 +640,10 @@ class YieldReportDialog(QDialog):
         visibleCount = len(self._context['visibleDf'])
         failingCount = int((result.summaryDf['Fails'] > 0).sum()) if not result.summaryDf.empty else 0
         excludedCount = len(self._context['excludedTests'])
+        varDisplay = self._context.get('variantDisplay', self._context['variant'])
 
         summaryLbl = QLabel(
-            f'Site: {self._context["site"]}  |  Variant: {self._context["variant"]}  |  '
+            f'Site: {self._context["site"]}  |  Variant: {varDisplay}  |  '
             f'Active tests: {result.totalTests:,}  |  Excluded: {excludedCount:,}'
         )
         summaryLbl.setStyleSheet('font-size: 11px;')
@@ -669,7 +736,7 @@ class YieldReportDialog(QDialog):
 class PivotReportDialog(QDialog):
     """Contextual report dialog for the Pivot & Multi-Test tab."""
 
-    def __init__(self, context: dict, processorType: str = '', parent=None):
+    def __init__(self, context:dict, processorType:str='', parent=None):
         super().__init__(parent)
         self.setWindowTitle('Generate Pivot & Multi-Test Report')
         self.resize(520, 540)
@@ -685,8 +752,9 @@ class PivotReportDialog(QDialog):
 
         nTests = len(self._context['selectedTests'])
         rowMode = self._context['rowMode']
+        varDisplay = self._context.get('variantDisplay', self._context['variant'])
         infoLbl = QLabel(
-            f'Matrix: {rowMode} × {nTests:,} test(s)  |  Variant: {self._context["variant"]}  |  '
+            f'Matrix: {rowMode} × {nTests:,} test(s)  |  Variant: {varDisplay}  |  '
             f'Min n: {self._context["minSamples"]}'
         )
         infoLbl.setStyleSheet('font-size: 11px;')

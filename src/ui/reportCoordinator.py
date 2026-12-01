@@ -55,7 +55,9 @@ class ReportCoordinator(QObject):
 
         self._startPipeline(_build, htmlPath, pdfPath, openAfter)
 
-    def runYieldReport(self, context:dict, config:YieldReportConfig, outputFormat:str, openAfter:bool):
+    def runYieldReport(self, context:dict, config:YieldReportConfig, outputFormat:str, openAfter:bool,
+            measurements:dict|None=None):
+
         paths = self._askOutputPaths(config.title, outputFormat)
         if paths is None:
             return
@@ -67,6 +69,7 @@ class ReportCoordinator(QObject):
                 result=context['result'],
                 visibleSummaryDf=context['visibleDf'],
                 config=config,
+                measurements=measurements,
                 includePdfHtml=needPdf,
                 progressCallback=progressCallback,
             )
@@ -253,10 +256,19 @@ class ReportCoordinator(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(openPath))
 
     def _closeProgress(self):
-        if self._progressDialog is not None:
-            self._progressDialog.close()
-            self._progressDialog.deleteLater()
-            self._progressDialog = None
+        dialog = self._progressDialog
+        if dialog is None:
+            return
+        
+        self._progressDialog = None
+        dialog.blockSignals(True)
+        try:
+            dialog.canceled.disconnect(self._onCancelRequested)
+        except (TypeError, RuntimeError):
+            pass
+        
+        dialog.close()
+        dialog.deleteLater()
 
     def cleanup(self):
         if self._worker is not None and self._worker.isRunning():

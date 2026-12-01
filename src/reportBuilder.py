@@ -9,7 +9,6 @@ from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 from plotly.utils import PlotlyJSONEncoder
 
@@ -20,7 +19,7 @@ from src.limitSets import (
     filterRowsInLimits,
 )
 from src.measurementEngine import MeasurementEngine
-from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult
+from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult, naturalSortKey
 from src.plotGenerator import PlotlyChartGenerator
 from src.processCalculator import ProcessParameterCalculator
 from src.reportTheme import prepareFigureForReport
@@ -75,6 +74,8 @@ class PlotsReportConfig:
     metricsMode: str = 'msa'  # 'msa' | 'full'
     site: str = 'All sites'
     variant: str = 'All variants'
+    splitByVariant: bool = False
+    includeVariantBreakdown: bool = True
     limitsMode: str = 'All'
     orderBy: str = 'Date'
     logScaleMode: str = 'auto'  # 'auto' | 'on' | 'off'
@@ -96,6 +97,7 @@ class YieldReportConfig:
     tableScope: str = 'visible'  # 'visible' | 'failing' | 'all' | 'none'
     site: str = 'All sites'
     variant: str = 'All variants'
+    availableVariants: list[str] = field(default_factory=list)
     limitsMode: str = 'All'
     splitMultiLimits: bool = False
     excludedTests: list[str] = field(default_factory=list)
@@ -172,6 +174,35 @@ def _siteDeltaStatus(val:float|None) -> str:
     return 'st-warn' if val <= 25.0 else 'st-bad'
 
 
+def _collectVariants(measurements:dict[str, pd.DataFrame]|None, testNames:list[str]|None=None) -> list[str]:
+    if not measurements:
+        return []
+    
+    keys = testNames if testNames is not None else list(measurements.keys())
+    found: set[str] = set()
+    for name in keys:
+        df = measurements.get(name)
+        if df is not None and not df.empty and 'Variant' in df.columns:
+            found.update(df['Variant'].dropna().astype(str).unique().tolist())
+    return sorted(found, key=naturalSortKey)
+
+
+def _formatVariantDisplay(selectedVariant:str, detectedVariants:list[str]) -> str:
+    if selectedVariant and selectedVariant != 'All variants':
+        return selectedVariant
+    
+    if not detectedVariants:
+        return '—'
+    
+    if len(detectedVariants) == 1:
+        return detectedVariants[0]
+    
+    if len(detectedVariants) <= 4:
+        return f'All ({", ".join(detectedVariants)})'
+    
+    return f'All ({len(detectedVariants)} variants)'
+
+
 def _dateRangeFromMeasurements(measurements:dict[str, pd.DataFrame], testNames:list[str]) -> str:
     minDate: str | None = None
     maxDate: str | None = None
@@ -179,9 +210,11 @@ def _dateRangeFromMeasurements(measurements:dict[str, pd.DataFrame], testNames:l
         df = measurements.get(name)
         if df is None or df.empty or 'TestDate' not in df.columns:
             continue
+
         col = df['TestDate'].dropna().astype(str)
         if col.empty:
             continue
+
         lo = col.min()
         hi = col.max()
         if minDate is None or lo < minDate:
@@ -190,6 +223,7 @@ def _dateRangeFromMeasurements(measurements:dict[str, pd.DataFrame], testNames:l
             maxDate = hi
     if minDate and maxDate:
         return minDate if minDate == maxDate else f'{minDate} — {maxDate}'
+    
     return '—'
 
 
@@ -203,47 +237,69 @@ class ReportBuilder:
     # 1. Plots Report (Customer MSA / Selected Tests / SN / In-Limits)
     # ------------------------------------------------------------------
     def buildPlotsReport(self, measurements:dict[str, pd.DataFrame], config:PlotsReportConfig, includePdfHtml:bool=False,
-            pdfPlotlySrc:str='plotly.min.js', progressCallback:Callable[[int, str], None]|None=None,
-            cancelCheck: Callable[[], bool]|None=None) -> BuiltReport:
-
+            pdfPlotlySrc: str = 'plotly.min.js', progressCallback:Callable[[int, str], None]|None=None, 
+            cancelCheck:Callable[[], bool]|None=None) -> BuiltReport:
+        
         validTests = [t for t in config.selectedTests if t in measurements and measurements[t] is not None]
         if not validTests:
             raise ValueError('No valid tests selected for report generation.')
 
-        if progressCallback:
-            progressCallback(2, f'Preparing {len(validTests)} test(s)...')
+        detectedVariants = _collectVariants(measurements, validTests)
 
-        total = len(validTests)
+        # Build work items — optionally splitting multi-variant tests into separate cards
+        cardJobs: list[tuple[int, str, str | None, str]] = []
+        cardIdx = 0
+        for testName in validTests:
+            df = measurements[testName]
+            if (
+                config.splitByVariant
+                and config.variant == 'All variants'
+                and 'Variant' in df.columns
+                and not df.empty
+            ):
+                testVars = sorted(df['Variant'].dropna().astype(str).unique().tolist(), key=naturalSortKey)
+                if len(testVars) > 1:
+                    for varName in testVars:
+                        cardJobs.append((cardIdx, testName, varName, f'{testName} [{varName}]'))
+                        cardIdx += 1
+                    continue
+            cardJobs.append((cardIdx, testName, None, testName))
+            cardIdx += 1
+
+        total = len(cardJobs)
+        if progressCallback:
+            progressCallback(2, f'Preparing {total} report section(s)...')
+
         cardResults: list[tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]] = []
 
-        def _workerTask(args:tuple[int, str]):
-            idx, testName = args
+        def _workerTask(job: tuple[int, str, str | None, str]):
+            idx, testName, varOverride, displayTitle = job
             if cancelCheck and cancelCheck():
                 return None
-            return self._buildSingleTestCard(testIndex=idx, testName=testName, rawDf=measurements[testName], config=config,
-                buildPdfSpecs=includePdfHtml)
+            
+            return self._buildSingleTestCard(testIndex=idx, displayTitle=displayTitle, rawDf=measurements[testName],
+                config=config, variantOverride=varOverride, buildPdfSpecs=includePdfHtml)
 
-        indexedTasks = list(enumerate(validTests))
         if total >= 3 and self._maxWorkers > 1:
             with ThreadPoolExecutor(max_workers=min(self._maxWorkers, total)) as executor:
-                for done, item in enumerate(executor.map(_workerTask, indexedTasks), start=1):
+                for done, item in enumerate(executor.map(_workerTask, cardJobs), start=1):
                     if cancelCheck and cancelCheck():
                         raise InterruptedError('Report generation cancelled.')
                     if item is not None:
                         cardResults.append(item)
                     if progressCallback:
                         pct = 5 + int((done / total) * 85)
-                        progressCallback(pct, f'Processed {done}/{total}: {validTests[done - 1]}')
+                        progressCallback(pct, f'Processed {done}/{total}: {cardJobs[done - 1][3]}')
         else:
-            for done, task in enumerate(indexedTasks, start=1):
+            for done, job in enumerate(cardJobs, start=1):
                 if cancelCheck and cancelCheck():
                     raise InterruptedError('Report generation cancelled.')
-                item = _workerTask(task)
+                item = _workerTask(job)
                 if item is not None:
                     cardResults.append(item)
                 if progressCallback:
                     pct = 5 + int((done / total) * 85)
-                    progressCallback(pct, f'Processed {done}/{total}: {validTests[done - 1]}')
+                    progressCallback(pct, f'Processed {done}/{total}: {job[3]}')
 
         if progressCallback:
             progressCallback(92, 'Assembling report HTML...')
@@ -252,19 +308,21 @@ class ReportBuilder:
         interactiveSpecs: dict[str, dict[str, Any]] = {}
         pdfSpecs: dict[str, dict[str, Any]] = {}
 
-        # Summary header & metadata
         modeLabel = 'Customer MSA' if config.metricsMode == 'msa' else 'Full Diagnostics'
         if config.inLimitsOnly:
             modeLabel += ' (In-Limits Only)'
+        if config.splitByVariant and config.variant == 'All variants' and len(detectedVariants) > 1:
+            modeLabel += ' • Split by Variant'
         if config.snQuery:
             snMode = 'Isolated SN' if config.onlySn else 'Highlighted SN'
             modeLabel += f' • {snMode}: {config.snQuery}'
 
+        variantDisplay = _formatVariantDisplay(config.variant, detectedVariants)
         metaItems = [
             ('Mode', modeLabel),
-            ('Tests included', f'{len(validTests):,}'),
-            ('Site filter', config.site),
-            ('Variant filter', config.variant),
+            ('Tests included', f'{len(validTests):,}' + (f' ({total:,} sections)' if total != len(validTests) else '')),
+            ('Site', config.site),
+            ('Variant', variantDisplay),
             ('Limits mode', self._readableLimitMode(config.limitsMode, measurements, validTests)),
             ('Date range', _dateRangeFromMeasurements(measurements, validTests)),
         ]
@@ -273,15 +331,14 @@ class ReportBuilder:
 
         bodyParts.append(self._renderHeader(config.title, metaItems, config.notes))
 
-        # Quick table of contents when generating multi-test report
-        if len(validTests) > 1:
+        if len(cardJobs) > 1:
             tocLinks = [
-                f'<a href="#test-{i}" class="toc-chip">{i + 1}. {_esc(name)}</a>'
-                for i, name in enumerate(validTests)
+                f'<a href="#test-{idx}" class="toc-chip">{idx + 1}. {_esc(dispTitle)}</a>'
+                for idx, _, _, dispTitle in cardJobs
             ]
             bodyParts.append(
                 '<section class="toc-box no-print">'
-                '<div class="toc-title">Jump to test</div>'
+                '<div class="toc-title">Jump to section</div>'
                 f'<div class="toc-list">{"".join(tocLinks)}</div>'
                 '</section>'
             )
@@ -294,43 +351,30 @@ class ReportBuilder:
                 pdfSpecs[cid] = spec
 
         bodyHtml = '\n'.join(bodyParts)
-        htmlInteractive = self._wrapDocument(
-            title=config.title,
-            bodyHtml=bodyHtml,
-            chartSpecs=interactiveSpecs,
-            renderMode='lazy',
-            embedPlotlyJs=True,
-        )
+        htmlInteractive = self._wrapDocument(title=config.title, bodyHtml=bodyHtml, chartSpecs=interactiveSpecs,
+            renderMode='lazy', embedPlotlyJs=True)
 
         htmlForPdf = None
         if includePdfHtml:
-            htmlForPdf = self._wrapDocument(
-                title=config.title,
-                bodyHtml=bodyHtml,
-                chartSpecs=pdfSpecs,
-                renderMode='eager',
-                embedPlotlyJs=False,
-                plotlyScriptSrc=pdfPlotlySrc,
-            )
+            htmlForPdf = self._wrapDocument(title=config.title, bodyHtml=bodyHtml, chartSpecs=pdfSpecs,
+                renderMode='eager', embedPlotlyJs=False, plotlyScriptSrc=pdfPlotlySrc)
 
         if progressCallback:
             progressCallback(100, 'Report assembled.')
 
-        return BuiltReport(
-            htmlInteractive=htmlInteractive,
-            htmlForPdf=htmlForPdf,
-            chartCount=len(interactiveSpecs),
-            sectionCount=len(cardResults),
-        )
+        return BuiltReport(htmlInteractive=htmlInteractive, htmlForPdf=htmlForPdf, chartCount=len(interactiveSpecs),
+            sectionCount=len(cardResults))
 
-    def _buildSingleTestCard(self, testIndex:int, testName:str, rawDf:pd.DataFrame, config:PlotsReportConfig, buildPdfSpecs:bool) -> tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
-        # Thread-local instances guarantee thread safety inside ThreadPoolExecutor
+    def _buildSingleTestCard(self, testIndex:int, displayTitle:str, rawDf:pd.DataFrame, config:PlotsReportConfig,
+            variantOverride:str|None=None, buildPdfSpecs:bool=False) -> tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
+        
         calculator = ProcessParameterCalculator()
         plotGen = PlotlyChartGenerator()
 
         df = rawDf
-        if config.variant != 'All variants' and 'Variant' in df.columns:
-            df = df[df['Variant'].astype(str) == config.variant]
+        activeVariantFilter = variantOverride if variantOverride is not None else config.variant
+        if activeVariantFilter != 'All variants' and 'Variant' in df.columns:
+            df = df[df['Variant'].astype(str) == activeVariantFilter]
 
         if config.site != 'All sites' and 'Site' in df.columns:
             df = df[df['Site'].astype(str) == config.site]
@@ -363,6 +407,7 @@ class ReportBuilder:
         if config.inLimitsOnly and not df.empty:
             rawMetrics = calculator.calculate(df, limitsMode=effectiveLimitsMode, includeShapeStats=False)
             evalDf, totalBefore, excludedOutliers = filterRowsInLimits(df, limitsMode=effectiveLimitsMode, calculator=calculator)
+
             rawYieldStr = _formatFloat(rawMetrics.yieldPct, '.2f', '%')
             inLimitsBanner = (
                 f'<div class="banner banner-info">'
@@ -377,7 +422,7 @@ class ReportBuilder:
         if evalDf.empty:
             emptyHtml = (
                 f'<section id="test-{testIndex}" class="test-card">'
-                f'<div class="card-header"><h2>{testIndex + 1}. {_esc(testName)}</h2></div>'
+                f'<div class="card-header"><h2>{testIndex + 1}. {_esc(displayTitle)}</h2></div>'
                 f'<div class="banner banner-warn">No measurements match the selected filters.</div>'
                 f'</section>'
             )
@@ -386,7 +431,22 @@ class ReportBuilder:
         metrics = calculator.calculate(evalDf, limitsMode=effectiveLimitsMode)
         metricsHtml = self._renderTestMetricsTable(metrics, calculator, config.metricsMode, isCxCy)
 
-        # Determine log scale for scalar tests
+        # Per-variant breakdown table inside card when multiple variants are combined
+        cardVariants = (
+            sorted(evalDf['Variant'].dropna().astype(str).unique().tolist(), key=naturalSortKey)
+            if 'Variant' in evalDf.columns
+            else []
+        )
+        variantBreakdownHtml = ''
+        if config.includeVariantBreakdown and len(cardVariants) > 1:
+            variantBreakdownHtml = self._renderPerVariantMetricsTable(
+                evalDf=evalDf,
+                variants=cardVariants,
+                isCxCy=isCxCy,
+                limitsMode=effectiveLimitsMode,
+                calculator=calculator,
+            )
+
         if config.logScaleMode == 'on':
             useLogScale = True
         elif config.logScaleMode == 'off':
@@ -397,7 +457,6 @@ class ReportBuilder:
         else:
             useLogScale = False
 
-        # Compute scaled limits for outlier preservation during Min-Max decimation
         lslScaled: float | None = None
         uslScaled: float | None = None
         if not isCxCy and 'Value' in evalDf.columns:
@@ -416,10 +475,12 @@ class ReportBuilder:
 
         twoCols = len(chartList) == 2
         chartHeight = 330 if twoCols else 360
+        expectedWidth = 488 if twoCols else 992
 
         for cIdx, chartType in enumerate(chartList):
-            fig = plotGen.createPlot(df=evalDf,
-                testName=testName,
+            fig = plotGen.createPlot(
+                df=evalDf,
+                testName=displayTitle,
                 plotType=chartType,
                 orderBy=config.orderBy,
                 limitsMode=effectiveLimitsMode,
@@ -433,9 +494,11 @@ class ReportBuilder:
                 maxPointsPerTrace=config.maxPointsPerTrace,
                 stripHoverData=False,
                 height=chartHeight,
+                expectedWidth=expectedWidth,
                 lslScaled=lslScaled if chartType == 'Sequence' else None,
                 uslScaled=uslScaled if chartType == 'Sequence' else None,
             )
+            actualHeight = int(interSpec['layout'].get('height', chartHeight))
             interCharts.append((chartId, interSpec))
 
             if buildPdfSpecs:
@@ -444,6 +507,7 @@ class ReportBuilder:
                     maxPointsPerTrace=config.maxPointsPerTrace,
                     stripHoverData=True,
                     height=chartHeight,
+                    expectedWidth=expectedWidth,
                     lslScaled=lslScaled if chartType == 'Sequence' else None,
                     uslScaled=uslScaled if chartType == 'Sequence' else None,
                 )
@@ -451,7 +515,7 @@ class ReportBuilder:
 
             plotDivs.append(
                 f'<div class="chart-box">'
-                f'<div id="{chartId}" class="plotly-slot" style="height:{chartHeight}px;">'
+                f'<div id="{chartId}" class="plotly-slot" style="height:{actualHeight}px;">'
                 f'<div class="chart-placeholder">Rendering chart...</div>'
                 f'</div></div>'
             )
@@ -470,6 +534,10 @@ class ReportBuilder:
             )
 
         badges: list[str] = [f'<span class="badge">n = {len(evalDf):,}</span>']
+        if len(cardVariants) == 1:
+            badges.append(f'<span class="badge badge-purple">Variant: {_esc(cardVariants[0])}</span>')
+        elif len(cardVariants) > 1:
+            badges.append(f'<span class="badge badge-purple">{len(cardVariants)} variants</span>')
         if isCxCy:
             badges.append('<span class="badge badge-blue">CxCy</span>')
         if selectedLimitLabel:
@@ -480,16 +548,71 @@ class ReportBuilder:
         cardHtml = (
             f'<section id="test-{testIndex}" class="test-card">'
             f'<div class="card-header">'
-            f'<h2>{testIndex + 1}. {_esc(testName)}</h2>'
+            f'<h2>{testIndex + 1}. {_esc(displayTitle)}</h2>'
             f'<div class="badge-row">{"".join(badges)}</div>'
             f'</div>'
             f'{inLimitsBanner}'
             f'{metricsHtml}'
+            f'{variantBreakdownHtml}'
             f'{chartsHtml}'
             f'{snTableHtml}'
             f'</section>'
         )
         return cardHtml, interCharts, pdfCharts
+
+    @staticmethod
+    def _renderPerVariantMetricsTable(evalDf:pd.DataFrame, variants:list[str], isCxCy:bool, limitsMode:str, calculator:ProcessParameterCalculator) -> str:
+        varArr = evalDf['Variant'].astype(str).to_numpy()
+        rowsHtml: list[str] = []
+
+        if isCxCy:
+            headers = ['Variant', 'Samples', 'Fails', 'Yield', 'CX Mean', 'CY Mean']
+            for varName in variants:
+                sub = evalDf[varArr == varName]
+                m = calculator.calculate(sub, limitsMode=limitsMode, includeShapeStats=False)
+                failCls = 'st-bad' if m.failTotal > 0 else 'st-ok'
+                rowsHtml.append(
+                    f'<tr>'
+                    f'<td class="row-head">{_esc(varName)}</td>'
+                    f'<td class="num">{m.validSamples:,}</td>'
+                    f'<td class="num {failCls}">{m.failTotal:,}</td>'
+                    f'<td class="num {_yieldStatus(m.yieldPct)}">{_formatFloat(m.yieldPct, ".2f", "%")}</td>'
+                    f'<td class="num">{_formatFloat(m.cxMean, ".5f")}</td>'
+                    f'<td class="num">{_formatFloat(m.cyMean, ".5f")}</td>'
+                    f'</tr>'
+                )
+        else:
+            headers = ['Variant', 'Samples', 'Fails', 'Yield', 'Mean', 'Sigma', 'Ppk', 'Cpk']
+            for varName in variants:
+                sub = evalDf[varArr == varName]
+                m = calculator.calculate(sub, limitsMode=limitsMode, includeShapeStats=False)
+                failCls = 'st-bad' if m.failTotal > 0 else 'st-ok'
+                meanStr = formatSiValue(m.mean, precision=4) if m.mean is not None else '—'
+                sigStr = formatSiValue(m.sigmaOverall, precision=4) if m.sigmaOverall is not None else '—'
+                rowsHtml.append(
+                    f'<tr>'
+                    f'<td class="row-head">{_esc(varName)}</td>'
+                    f'<td class="num">{m.validSamples:,}</td>'
+                    f'<td class="num {failCls}">{m.failTotal:,}</td>'
+                    f'<td class="num {_yieldStatus(m.yieldPct)}">{_formatFloat(m.yieldPct, ".2f", "%")}</td>'
+                    f'<td class="num">{_esc(meanStr)}</td>'
+                    f'<td class="num">{_esc(sigStr)}</td>'
+                    f'<td class="num {_capabilityStatus(m.ppk)}">{_formatFloat(m.ppk, ".2f")}</td>'
+                    f'<td class="num {_capabilityStatus(m.cpk)}">{_formatFloat(m.cpk, ".2f")}</td>'
+                    f'</tr>'
+                )
+
+        headHtml = ''.join(
+            f'<th class="{"num" if i > 0 else ""}">{_esc(h)}</th>'
+            for i, h in enumerate(headers)
+        )
+        return (
+            f'<div class="subtable-block" style="margin-bottom:10px;">'
+            f'<div class="subtable-title">Per-Variant Breakdown ({len(variants)} variants)</div>'
+            f'<table class="data-table compact"><thead><tr>{headHtml}</tr></thead>'
+            f'<tbody>{"".join(rowsHtml)}</tbody></table>'
+            f'</div>'
+        )
 
     def _renderTestMetricsTable(self, metrics:Any, calculator:ProcessParameterCalculator, metricsMode:str, isCxCy:bool) -> str:
         statValues, statStatuses, _ = calculator.formatForStatsPanel(metrics)
@@ -616,14 +739,15 @@ class ReportBuilder:
             if opt is not None:
                 return opt.label
         return limitMode
-    
+
 
     # ------------------------------------------------------------------
     # 2. Yield & Pareto Report
     # ------------------------------------------------------------------
-    def buildYieldReport(self, result:BatchSummaryResult, visibleSummaryDf:pd.DataFrame, config:YieldReportConfig, includePdfHtml:bool=False,
-            pdfPlotlySrc:str='plotly.min.js', progressCallback:Callable[[int, str], None]|None=None) -> BuiltReport:
-        
+    def buildYieldReport(self, result:BatchSummaryResult, visibleSummaryDf:pd.DataFrame, config:YieldReportConfig,
+            measurements:dict[str, pd.DataFrame]|None=None, includePdfHtml: bool=False, pdfPlotlySrc:str='plotly.min.js',
+            progressCallback:Callable[[int, str], None]|None=None) -> BuiltReport:
+
         if progressCallback:
             progressCallback(10, 'Generating Yield & Pareto charts...')
 
@@ -640,7 +764,7 @@ class ReportBuilder:
             interactiveSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=False, height=390)
 
             if includePdfHtml:
-                pdfSpecs[cid] = prepareFigureForReport(fig,maxPointsPerTrace=0, stripHoverData=True, height=390)
+                pdfSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=True, height=390)
 
             chartBlocks.append(
                 f'<section class="report-section">'
@@ -652,12 +776,26 @@ class ReportBuilder:
                 f'</section>'
             )
             if progressCallback:
-                pct = 15 + int(((idx + 1) / max(1, len(chartModes))) * 55)
+                pct = 15 + int(((idx + 1) / max(1, len(chartModes))) * 50)
                 progressCallback(pct, f'Prepared chart: {metricMode}')
 
+        detectedVariants = (
+            _collectVariants(measurements)
+            if measurements
+            else list(config.availableVariants)
+        )
+        variantDisplay = _formatVariantDisplay(config.variant, detectedVariants)
+
+        variantSummaryHtml = ''
+        if measurements and config.variant == 'All variants' and len(detectedVariants) > 1:
+            if progressCallback:
+                progressCallback(72, 'Computing per-variant Board Yield breakdown...')
+
+            variantSummaryHtml = self._renderYieldByVariantSection(measurements=measurements, variants=detectedVariants, config=config)
+
         metaItems = [
-            ('Site filter', config.site),
-            ('Variant filter', config.variant),
+            ('Site', config.site),
+            ('Variant', variantDisplay),
             ('Limits mode', 'Split multi-limit' if config.splitMultiLimits else config.limitsMode),
             ('Top N', 'All' if config.topN is None else str(config.topN)),
             ('Active tests', f'{result.totalTests:,}'),
@@ -695,6 +833,7 @@ class ReportBuilder:
             self._renderHeader(config.title, metaItems, config.notes),
             kpiHtml,
             excludedHtml,
+            variantSummaryHtml,
             *chartBlocks,
             tableHtml,
         ])
@@ -724,7 +863,55 @@ class ReportBuilder:
             htmlInteractive=htmlInteractive,
             htmlForPdf=htmlForPdf,
             chartCount=len(interactiveSpecs),
-            sectionCount=len(chartBlocks) + (1 if tableHtml else 0),
+            sectionCount=len(chartBlocks) + (1 if tableHtml else 0) + (1 if variantSummaryHtml else 0),
+        )
+
+    def _renderYieldByVariantSection(self, measurements:dict[str, pd.DataFrame], variants:list[str], config:YieldReportConfig) -> str:
+        excludedSet = set(config.excludedTests)
+        analyzer = YieldParetoAnalyzer(maxWorkers=self._maxWorkers)
+        rowsHtml: list[str] = []
+
+        for varName in variants:
+            rawRes = analyzer.analyze(measurements=measurements, site=config.site, limitsMode=config.limitsMode, splitMultiLimits=config.splitMultiLimits,
+                variant=varName)
+            
+            varRes = YieldParetoAnalyzer.applyExclusions(rawRes, excludedSet)
+            if varRes.totalRuns == 0 and varRes.totalMeasurements == 0:
+                continue
+
+            failCls = 'st-bad' if varRes.totalFails > 0 else 'st-ok'
+            worstTxt = (
+                f'{varRes.worstYieldTest} ({varRes.worstYieldPct:.2f}%)'
+                if varRes.worstYieldPct is not None and varRes.worstYieldTest
+                else '—'
+            )
+            rowsHtml.append(
+                f'<tr>'
+                f'<td class="row-head">{_esc(varName)}</td>'
+                f'<td class="num">{varRes.totalRuns:,}</td>'
+                f'<td class="num {failCls}">{varRes.failedRuns:,}</td>'
+                f'<td class="num {_yieldStatus(varRes.boardYieldPct)}">{_formatFloat(varRes.boardYieldPct, ".2f", "%")}</td>'
+                f'<td class="num {failCls}">{varRes.totalFails:,}</td>'
+                f'<td class="num">{varRes.failingTestsCount:,} / {varRes.totalTests:,}</td>'
+                f'<td class="num {_capabilityStatus(varRes.worstPpkValue)}">{_formatFloat(varRes.worstPpkValue, ".2f")}</td>'
+                f'<td>{_esc(worstTxt)}</td>'
+                f'</tr>'
+            )
+
+        if not rowsHtml:
+            return ''
+
+        return (
+            f'<section class="report-section">'
+            f'<h2>Yield &amp; Failures by Variant ({len(rowsHtml)} variants)</h2>'
+            f'<div class="table-wrap">'
+            f'<table class="data-table compact"><thead><tr>'
+            f'<th>Variant</th><th class="num">Runs</th><th class="num">Failed Runs</th>'
+            f'<th class="num">Board Yield</th><th class="num">Total Fails</th>'
+            f'<th class="num">Failing Tests</th><th class="num">Worst Ppk</th>'
+            f'<th>Lowest Yield Test</th>'
+            f'</tr></thead><tbody>{"".join(rowsHtml)}</tbody></table>'
+            f'</div></section>'
         )
 
     @staticmethod
@@ -772,7 +959,7 @@ class ReportBuilder:
         return f'<div class="kpi-grid">{"".join(items)}</div>'
 
     @staticmethod
-    def _renderYieldSummaryTable(df: pd.DataFrame, title: str) -> str:
+    def _renderYieldSummaryTable(df:pd.DataFrame, title:str) -> str:
         if df is None or df.empty:
             return (
                 f'<section class="report-section"><h2>{_esc(title)}</h2>'
@@ -857,7 +1044,7 @@ class ReportBuilder:
     # 3. Pivot & Multi-Test Report
     # ------------------------------------------------------------------
     def buildPivotReport(self, activeMeasurements:dict[str, pd.DataFrame], config:PivotReportConfig, includePdfHtml:bool=False,
-            pdfPlotlySrc:str='plotly.min.js', progressCallback:Callable[[int, str], None]|None=None,
+            pdfPlotlySrc:str = 'plotly.min.js', progressCallback:Callable[[int, str], None]|None=None,
             cancelCheck:Callable[[], bool]|None=None) -> BuiltReport:
 
         validTests = [t for t in config.selectedTests if t in activeMeasurements]
@@ -882,7 +1069,7 @@ class ReportBuilder:
                 metric=metric,
                 limitsMode=config.limitsMode,
                 minSamples=config.minSamples,
-                splitMultiLimits=False,  # activeMeasurements already split if enabled
+                splitMultiLimits=False,
                 rowMode=config.rowMode,
                 variant=config.variant,
             )
@@ -890,19 +1077,9 @@ class ReportBuilder:
             cid = f'pivot_hm_{idx}'
             hmHeight = max(320, min(620, 180 + len(res.rowLabels) * 34))
 
-            interactiveSpecs[cid] = prepareFigureForReport(
-                fig,
-                maxPointsPerTrace=0,
-                stripHoverData=False,
-                height=hmHeight,
-            )
+            interactiveSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=False, height=hmHeight)
             if includePdfHtml:
-                pdfSpecs[cid] = prepareFigureForReport(
-                    fig,
-                    maxPointsPerTrace=0,
-                    stripHoverData=True,
-                    height=hmHeight,
-                )
+                pdfSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=True, height=hmHeight)
 
             tableHtml = self._renderPivotTable(res) if config.includeTables else ''
             sections.append(
@@ -955,10 +1132,17 @@ class ReportBuilder:
                 f'</section>'
             )
 
+        detectedVariants = _collectVariants(activeMeasurements, validTests)
+        variantDisplay = (
+            _formatVariantDisplay('All variants', detectedVariants)
+            if config.rowMode.lower() == 'variant'
+            else _formatVariantDisplay(config.variant, detectedVariants)
+        )
+
         metaItems = [
             ('Row axis', f'{config.rowMode} × Test'),
             ('Tests in matrix', f'{len(validTests):,}'),
-            ('Variant filter', 'All (rows)' if config.rowMode.lower() == 'variant' else config.variant),
+            ('Variant', variantDisplay),
             ('Limits mode', 'Split multi-limit' if config.splitMultiLimits else config.limitsMode),
             ('Min n threshold', str(config.minSamples)),
         ]
@@ -1106,7 +1290,6 @@ class ReportBuilder:
     def _wrapDocument(title:str, bodyHtml:str, chartSpecs:dict[str, dict[str, Any]], renderMode:str='lazy', embedPlotlyJs:bool=True,
             plotlyScriptSrc:str='plotly.min.js') -> str:
 
-        # Escape </ to prevent premature </script> termination inside JSON
         specsJson = json.dumps(
             chartSpecs,
             cls=PlotlyJSONEncoder,
@@ -1125,12 +1308,41 @@ class ReportBuilder:
             if isEager
             else '{"displaylogo":false,"responsive":true,"modeBarButtonsToRemove":["lasso2d","select2d"]}'
         )
+        eagerBodyCss = (
+            'body { background: #ffffff; padding: 0; } '
+            '.page-wrap { width: 1040px; max-width: 1040px; margin: 0 auto; }'
+            if isEager else ''
+        )
+
+        # Shim requestAnimationFrame BEFORE plotly.min.js loads so offscreen Chromium never stalls on vsync
+        eagerHeadShim = (
+            '<script>'
+            'window.__REPORT_STATE__="boot";'
+            'window.__REPORT_ERROR__="";'
+            'window.__REPORT_DONE__=0;'
+            'window.__REPORT_TOTAL__=0;'
+            'window.addEventListener("error",function(e){'
+            '  var m=(e&&e.message)?e.message:String(e);'
+            '  window.__REPORT_ERROR__=m;'
+            '  console.log("__REPORT_ERROR__:"+m);'
+            '});'
+            'window.addEventListener("unhandledrejection",function(e){'
+            '  var m=(e&&e.reason)?String(e.reason):String(e);'
+            '  window.__REPORT_ERROR__=m;'
+            '  console.log("__REPORT_ERROR__:"+m);'
+            '});'
+            'window.requestAnimationFrame=function(cb){return setTimeout(function(){cb(Date.now());},0);};'
+            'window.cancelAnimationFrame=function(id){clearTimeout(id);};'
+            '</script>'
+            if isEager else ''
+        )
 
         renderScript = f"""
 <script>
 (function() {{
   const CHART_SPECS = {specsJson};
   const PLOT_CONFIG = {configJson};
+  const IS_EAGER = {'true' if isEager else 'false'};
   const RENDERED = new Set();
 
   function renderOne(id) {{
@@ -1138,42 +1350,88 @@ class ReportBuilder:
     const spec = CHART_SPECS[id];
     const el = document.getElementById(id);
     if (!spec || !el) return Promise.resolve();
+    if (typeof Plotly === 'undefined') {{
+      const msg = 'Plotly.js library failed to load.';
+      el.innerHTML = '<div class="chart-placeholder">' + msg + '</div>';
+      window.__REPORT_ERROR__ = msg;
+      return Promise.reject(new Error(msg));
+    }}
     RENDERED.add(id);
     el.innerHTML = '';
     const layout = Object.assign({{}}, spec.layout || {{}});
-    if ({'true' if isEager else 'false'}) {{
-      const w = Math.max(320, Math.floor(el.getBoundingClientRect().width || 960));
+    if (IS_EAGER) {{
+      const rectW = Math.floor(el.getBoundingClientRect().width || 0);
+      const isTwoCol = Boolean(el.closest('.two-col'));
+      const fallbackW = isTwoCol ? 488 : 992;
+      const w = rectW >= 260 ? rectW : fallbackW;
+      el.style.width = w + 'px';
       layout.width = w;
       layout.autosize = false;
     }}
-    return Plotly.newPlot(el, spec.data || [], layout, PLOT_CONFIG).catch(function(err) {{
+    try {{
+      const plotPromise = Plotly.newPlot(el, spec.data || [], layout, PLOT_CONFIG).catch(function(err) {{
+        el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
+      }});
+      if (!IS_EAGER) return plotPromise;
+      const guard = new Promise(function(resolve) {{
+        setTimeout(resolve, 15000);
+      }});
+      return Promise.race([plotPromise, guard]);
+    }} catch (err) {{
       el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
-    }});
+      return Promise.resolve();
+    }}
   }}
 
   const allIds = Object.keys(CHART_SPECS);
 
-  if ({'true' if isEager else 'false'}) {{
-    // Batched eager render for deterministic PDF export
-    const BATCH_SIZE = 4;
+  if (IS_EAGER) {{
+    window.__REPORT_TOTAL__ = allIds.length;
+    window.__REPORT_STATE__ = 'queued';
+    let started = false;
     let cursor = 0;
+    const BATCH_SIZE = 2;
+
     function runNextBatch() {{
-      if (cursor >= allIds.length) {{
-        window.__REPORT_READY__ = true;
-        console.log('__REPORT_READY__');
+      if (typeof Plotly === 'undefined') {{
+        window.__REPORT_ERROR__ = 'Plotly.js failed to load in PDF renderer.';
+        console.log('__REPORT_ERROR__:' + window.__REPORT_ERROR__);
         return;
       }}
+      if (cursor >= allIds.length) {{
+        window.__REPORT_STATE__ = 'done';
+        setTimeout(function() {{
+          window.__REPORT_READY__ = true;
+          console.log('__REPORT_READY__');
+        }}, 120);
+        return;
+      }}
+      window.__REPORT_STATE__ = 'rendering';
       const slice = allIds.slice(cursor, cursor + BATCH_SIZE);
       cursor += BATCH_SIZE;
       Promise.all(slice.map(renderOne)).then(function() {{
-        requestAnimationFrame(runNextBatch);
+        window.__REPORT_DONE__ = Math.min(cursor, allIds.length);
+        console.log('__REPORT_PROGRESS__:' + window.__REPORT_DONE__ + '/' + allIds.length);
+        setTimeout(runNextBatch, 10);
+      }}, function(err) {{
+        window.__REPORT_ERROR__ = String(err);
+        console.log('__REPORT_ERROR__:' + window.__REPORT_ERROR__);
       }});
     }}
-    window.addEventListener('load', function() {{
-      requestAnimationFrame(runNextBatch);
-    }});
+
+    function kickOff() {{
+      if (started) return;
+      started = true;
+      setTimeout(runNextBatch, 20);
+    }}
+
+    if (document.readyState === 'complete' || document.readyState === 'interactive') {{
+      kickOff();
+    }} else {{
+      window.addEventListener('DOMContentLoaded', kickOff);
+      window.addEventListener('load', kickOff);
+    }}
   }} else {{
-    // Lazy render in browser via IntersectionObserver
     if ('IntersectionObserver' in window) {{
       const observer = new IntersectionObserver(function(entries) {{
         entries.forEach(function(entry) {{
@@ -1207,6 +1465,7 @@ class ReportBuilder:
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{_esc(title)}</title>
+{eagerHeadShim}
 {plotlyTag}
 <style>
   @page {{
@@ -1227,6 +1486,7 @@ class ReportBuilder:
     max-width: 1380px;
     margin: 0 auto;
   }}
+  {eagerBodyCss}
   .report-header {{
     background: #ffffff;
     border: 1px solid #d8dee4;
@@ -1344,6 +1604,7 @@ class ReportBuilder:
   }}
   .badge-blue {{ background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }}
   .badge-amber {{ background: #fffbeb; color: #b45309; border-color: #fde68a; }}
+  .badge-purple {{ background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }}
   .banner {{
     padding: 7px 11px;
     border-radius: 4px;

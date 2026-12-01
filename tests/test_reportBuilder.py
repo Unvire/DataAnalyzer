@@ -171,3 +171,44 @@ def test_buildYieldAndPivotReports(sampleMeasurements):
     assert 'Variant Comparison Pivot' in pBuilt.htmlInteractive
     assert 'VAR_A' in pBuilt.htmlInteractive
     assert 'VAR_B' in pBuilt.htmlInteractive
+
+def test_reportBuilder_variantSplitBreakdownAndYieldByVariant(sampleMeasurements):
+    builder = ReportBuilder(maxWorkers=2)
+
+    # 1. Per-variant breakdown table inside combined card
+    cfgCombined = PlotsReportConfig(
+        title='Combined Variants',
+        selectedTests=['VDD_5V'],
+        chartTypes=['Sequence'],
+        variant='All variants',
+        splitByVariant=False,
+        includeVariantBreakdown=True,
+    )
+    repCombined = builder.buildPlotsReport(sampleMeasurements, cfgCombined)
+    assert 'Per-Variant Breakdown (2 variants)' in repCombined.htmlInteractive
+    assert 'All (VAR_A, VAR_B)' in repCombined.htmlInteractive
+
+    # 2. Split by Variant expands 1 test -> 2 dedicated sections
+    cfgSplit = PlotsReportConfig(
+        title='Split Variants',
+        selectedTests=['VDD_5V'],
+        chartTypes=['Sequence'],
+        variant='All variants',
+        splitByVariant=True,
+    )
+    repSplit = builder.buildPlotsReport(sampleMeasurements, cfgSplit)
+    assert repSplit.sectionCount == 2
+    assert 'VDD_5V [VAR_A]' in repSplit.htmlInteractive
+    assert 'VDD_5V [VAR_B]' in repSplit.htmlInteractive
+
+    # 3. Yield report includes Yield & Failures by Variant table
+    yRes = YieldParetoAnalyzer().analyze(sampleMeasurements)
+    repYield = builder.buildYieldReport(
+        result=yRes,
+        visibleSummaryDf=yRes.summaryDf,
+        config=YieldReportConfig(title='Batch Yield'),
+        measurements=sampleMeasurements,
+    )
+    assert 'Yield &amp; Failures by Variant (2 variants)' in repYield.htmlInteractive
+    assert 'VAR_A' in repYield.htmlInteractive
+    assert 'VAR_B' in repYield.htmlInteractive

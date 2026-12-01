@@ -1,4 +1,6 @@
-import copy, base64
+import base64
+import copy
+import math
 from typing import Any
 
 import numpy as np
@@ -23,6 +25,11 @@ LIGHT_PALETTE_MAP = {
     '#ef5350': '#dc2626',
     '#ffa726': '#d97706',
     '#ffd600': '#eab308',
+    '#ffffff': '#111827',
+    '#fff': '#111827',
+    'white': '#111827',
+    '#f5f5f5': '#1f2328',
+    '#e8eaed': '#1f2328',
     '#dfe1e5': LIGHT_TEXT,
     '#9da0a8': LIGHT_MUTED,
     '#35373c': LIGHT_GRID,
@@ -40,13 +47,29 @@ def _remapColor(color:Any) -> Any:
     return color
 
 
+def _isPlotlyBdataDict(obj:Any) -> bool:
+    return isinstance(obj, dict) and 'bdata' in obj and 'dtype' in obj
+
+
+def _decodePlotlyArray(raw:Any) -> Any:
+    if not _isPlotlyBdataDict(raw):
+        return raw
+    buf = base64.b64decode(raw['bdata'])
+    arr = np.frombuffer(buf, dtype=np.dtype(raw['dtype']))
+    shapeStr = raw.get('shape')
+    if isinstance(shapeStr, str) and shapeStr.strip():
+        dims = tuple(int(part.strip()) for part in shapeStr.split(',') if part.strip())
+        if dims:
+            arr = arr.reshape(dims)
+    return arr.copy()
+
+
 def _isSequenceLikeTrace(traceDict:dict[str, Any]) -> bool:
     tType = str(traceDict.get('type', 'scatter')).lower()
     if tType not in ('scatter', 'scattergl'):
         return False
     mode = str(traceDict.get('mode', 'markers')).lower()
     if mode == 'lines':
-        # Limit lines / Gauss curves / CxCy bin boundaries should never be decimated
         return False
     name = str(traceDict.get('name', '')).lower()
     if any(tag in name for tag in ('lsl', 'usl', 'limit', 'boundary', 'sn:', 'highlight', 'gauss', 'normal')):
@@ -70,7 +93,6 @@ def decimateMinMaxIndices(yValues:np.ndarray, maxPoints:int, preserveMask:np.nda
     if preserveMask is not None and len(preserveMask) == n:
         mustKeep |= preserveMask
 
-    # Budget buckets for the remaining points
     bucketCount = max(2, maxPoints // 2)
     edges = np.linspace(0, n, bucketCount + 1, dtype=np.int64)
 
@@ -80,11 +102,13 @@ def decimateMinMaxIndices(yValues:np.ndarray, maxPoints:int, preserveMask:np.nda
         end = int(edges[b + 1])
         if end <= start:
             continue
+
         seg = yValues[start:end]
         finiteIdx = np.flatnonzero(np.isfinite(seg))
         if finiteIdx.size == 0:
             selected.append(start)
             continue
+
         finiteSeg = seg[finiteIdx]
         minLocal = int(finiteIdx[int(np.argmin(finiteSeg))]) + start
         maxLocal = int(finiteIdx[int(np.argmax(finiteSeg))]) + start
@@ -105,10 +129,13 @@ def decimateMinMaxIndices(yValues:np.ndarray, maxPoints:int, preserveMask:np.nda
 def _sliceSequenceLike(arr:Any, indices:np.ndarray) -> Any:
     if arr is None:
         return None
+    
     if isinstance(arr, np.ndarray):
         return arr[indices]
+    
     if isinstance(arr, list):
         return [arr[int(i)] for i in indices]
+    
     if isinstance(arr, tuple):
         return tuple(arr[int(i)] for i in indices)
     return arr
@@ -194,7 +221,6 @@ def _restyleHeatmapTrace(traceDict:dict[str, Any]):
     textfont = traceDict.setdefault('textfont', {})
     textfont['color'] = '#111827'
 
-    # Fix inline dark-mode muted span color inside heatmap cell text
     textVal = traceDict.get('text')
     if isinstance(textVal, list):
         traceDict['text'] = [
@@ -228,14 +254,99 @@ def _restyleAxis(axisDict:dict[str, Any]):
         title.setdefault('font', {})['color'] = LIGHT_TEXT
 
 
+def _estimateHorizontalLegendRows(traces:list[dict[str, Any]], layout:dict[str, Any], expectedWidthPx:int) -> int:
+    if layout.get('showlegend') is False:
+        return 0
+
+    legendNames: list[str] = []
+    for trace in traces:
+        if str(trace.get('type', 'scatter')).lower() == 'heatmap':
+            continue
+        if trace.get('showlegend') is False:
+            continue
+        legendNames.append(str(trace.get('name', '')))
+
+    if not legendNames:
+        return 0
+    if len(legendNames) == 1 and layout.get('showlegend') is not True:
+        return 0
+
+    availWidth = max(240.0, float(expectedWidthPx) - 24.0)
+    # Plotly aligns horizontal legend entries into equal-width columns sized to the widest label
+    maxItemWidth = max(56.0 + len(name) * 6.8 for name in legendNames)
+    colsPerRow = max(1, int(availWidth // maxItemWidth))
+    return int(math.ceil(len(legendNames) / colsPerRow))
+
+
+def _fitHeaderAndLegendLayout(traces:list[dict[str, Any]], layout:dict[str, Any], baseHeight:int|None, expectedWidthPx:int):
+    title = layout.get('title')
+    hasTitle = False
+    if isinstance(title, str) and title.strip():
+        title = {'text': title}
+        layout['title'] = title
+    if isinstance(title, dict) and str(title.get('text', '')).strip():
+        hasTitle = True
+        titleFont = title.setdefault('font', {})
+        titleFont['color'] = LIGHT_TITLE
+        titleFont['size'] = min(int(titleFont.get('size', 13)), 13 if expectedWidthPx >= 700 else 12)
+        title['x'] = 0.01
+        title['xanchor'] = 'left'
+        title['y'] = 0.98
+        title['yref'] = 'container'
+        title['yanchor'] = 'top'
+
+    legendRows = _estimateHorizontalLegendRows(traces, layout, expectedWidthPx)
+    margin = layout.setdefault('margin', {})
+    origTop = int(margin.get('t', 60))
+
+    if legendRows > 0:
+        titleBlockPx = 28 if hasTitle else 6
+        legendTopPx = titleBlockPx + 4
+        legendHeightPx = legendRows * 22 + 10
+        annotationBufferPx = 22
+        neededTop = legendTopPx + legendHeightPx + annotationBufferPx
+
+        newTop = max(origTop, neededTop)
+        extraTop = max(0, newTop - origTop)
+        margin['t'] = newTop
+
+        finalHeight = int(baseHeight + extraTop) if baseHeight is not None else max(380, 320 + extraTop)
+        layout['height'] = finalHeight
+
+        legend = layout.setdefault('legend', {})
+        legend['orientation'] = 'h'
+        legend['x'] = 0.01
+        legend['xanchor'] = 'left'
+        legend['yref'] = 'container'
+        legend['yanchor'] = 'top'
+        legend['y'] = round(max(0.55, 1.0 - (legendTopPx / float(finalHeight))), 4)
+        legend['bgcolor'] = 'rgba(255, 255, 255, 0.94)'
+        legend['bordercolor'] = '#d1d5db'
+        legend['borderwidth'] = 1
+        legFont = legend.setdefault('font', {})
+        legFont['color'] = LIGHT_TEXT
+        legFont['size'] = 10
+    else:
+        if hasTitle:
+            margin['t'] = max(origTop, 50)
+        if baseHeight is not None:
+            layout['height'] = int(baseHeight)
+        legend = layout.get('legend')
+        if isinstance(legend, dict):
+            legend['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
+            legend['bordercolor'] = '#d1d5db'
+            legend.setdefault('font', {})['color'] = LIGHT_TEXT
+
+
 def prepareFigureForReport(fig:go.Figure, maxPointsPerTrace:int=1800, stripHoverData:bool=False, height:int|None=None,
-    lslScaled:float|None=None, uslScaled:float|None=None) -> dict[str, Any]:
+    expectedWidth:int=960, lslScaled:float|None=None, uslScaled:float|None=None) -> dict[str, Any]:
     """
     Converts a desktop dark-mode Plotly Figure into a lightweight, print-ready
     Light-theme Plotly JSON dict:
       - converts WebGL scattergl traces to vector SVG scatter (avoids 16-context Chromium limit),
       - applies Min-Max decimation on large Sequence traces while keeping 100% of fails,
-      - adapts backgrounds, grids, fonts, legends, annotations, and heatmaps to Light theme.
+      - adapts backgrounds, grids, fonts, legends, annotations, and heatmaps to Light theme,
+      - prevents title/legend overlap by anchoring title and legend in container coordinates.
     """
     figDict = copy.deepcopy(fig.to_plotly_json())
     traces = figDict.get('data', [])
@@ -247,8 +358,13 @@ def prepareFigureForReport(fig:go.Figure, maxPointsPerTrace:int=1800, stripHover
             trace['type'] = 'scatter'
 
         if maxPointsPerTrace > 0 and _isSequenceLikeTrace(trace):
-            _applyDecimationToTrace(trace, maxPoints=maxPointsPerTrace, lslScaled=lslScaled, uslScaled=uslScaled)
-                                    
+            _applyDecimationToTrace(
+                trace,
+                maxPoints=maxPointsPerTrace,
+                lslScaled=lslScaled,
+                uslScaled=uslScaled,
+            )
+
         if tType == 'heatmap':
             _restyleHeatmapTrace(trace)
         else:
@@ -278,22 +394,12 @@ def prepareFigureForReport(fig:go.Figure, maxPointsPerTrace:int=1800, stripHover
     layout['paper_bgcolor'] = LIGHT_PAPER_BG
     layout['plot_bgcolor'] = LIGHT_PLOT_BG
     layout['autosize'] = True
-    if height is not None:
-        layout['height'] = int(height)
 
     font = layout.setdefault('font', {})
     font['color'] = LIGHT_TEXT
     font.setdefault('family', 'Segoe UI, Arial, sans-serif')
 
-    title = layout.get('title')
-    if isinstance(title, dict):
-        title.setdefault('font', {})['color'] = LIGHT_TITLE
-
-    legend = layout.get('legend')
-    if isinstance(legend, dict):
-        legend['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
-        legend['bordercolor'] = '#d1d5db'
-        legend.setdefault('font', {})['color'] = LIGHT_TEXT
+    _fitHeaderAndLegendLayout(traces=traces, layout=layout, baseHeight=height, expectedWidthPx=expectedWidth)
 
     for key in list(layout.keys()):
         if key.startswith('xaxis') or key.startswith('yaxis'):
@@ -318,19 +424,3 @@ def prepareFigureForReport(fig:go.Figure, maxPointsPerTrace:int=1800, stripHover
                 sLine['color'] = _remapColor(sLine['color'])
 
     return figDict
-
-def _isPlotlyBdataDict(obj:Any) -> bool:
-    return isinstance(obj,dict) and 'bdata' in obj and 'dtype' in obj
-
-
-def _decodePlotlyArray(raw: Any) -> Any:
-    if not _isPlotlyBdataDict(raw):
-        return raw
-    buf = base64.b64decode(raw['bdata'])
-    arr = np.frombuffer(buf, dtype=np.dtype(raw['dtype']))
-    shapeStr = raw.get('shape')
-    if isinstance(shapeStr, str) and shapeStr.strip():
-        dims = tuple(int(part.strip()) for part in shapeStr.split(',') if part.strip())
-        if dims:
-            arr = arr.reshape(dims)
-    return arr.copy()

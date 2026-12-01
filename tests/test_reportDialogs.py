@@ -48,7 +48,7 @@ def test_plotsReportDialog_presetsAndConfig(qtApp, demoMeasurements):
 
     # Default MSA preset
     cfg = dlg.getConfig()
-    assert cfg.selectedTests == ['VDD_5V']
+    assert cfg.selectedTests == ['VDD_5V', 'VDD_12V']
     assert cfg.chartTypes == ['Sequence', 'Capability (Histogram)']
     assert cfg.metricsMode == 'msa'
     assert dlg.getOutputFormat() == 'both'
