@@ -58,8 +58,15 @@ class DataAnalyzerWindow(QMainWindow):
         self.progressBar.setValue(0)
         self.progressBar.setVisible(False)
 
+        self.abortLoadButton = QPushButton('Abort')
+        self.abortLoadButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.abortLoadButton.setFixedHeight(22)
+        self.abortLoadButton.setToolTip('Abort log loading')
+        self.abortLoadButton.setVisible(False)
+
         self.statusBar().addWidget(self.statusLabel, 1)
         self.statusBar().addPermanentWidget(self.progressBar)
+        self.statusBar().addPermanentWidget(self.abortLoadButton)
 
         self.themeToggleButton = QPushButton()
         self.themeToggleButton.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -84,6 +91,7 @@ class DataAnalyzerWindow(QMainWindow):
 
         self.themeToggleButton.clicked.connect(ThemeManager.instance().toggleTheme)
         ThemeManager.instance().themeChanged.connect(self._syncThemeButton)
+        self.abortLoadButton.clicked.connect(self._onAbortLoading)
 
     def _onProcessorChanged(self, processorName:str):
         self._selectedProcessorType = processorName
@@ -121,6 +129,9 @@ class DataAnalyzerWindow(QMainWindow):
         self.sidebar.setBusy(True)
         self.progressBar.setValue(0)
         self.progressBar.setVisible(True)
+        self.abortLoadButton.setText('Abort')
+        self.abortLoadButton.setEnabled(True)
+        self.abortLoadButton.setVisible(True)
         self.statusLabel.setText(f'Processing folder: {folderPath}...')
 
         self._loaderWorker = LogLoaderWorker(
@@ -133,6 +144,7 @@ class DataAnalyzerWindow(QMainWindow):
         )
         self._loaderWorker.progressChanged.connect(self.progressBar.setValue)
         self._loaderWorker.finishedLoading.connect(self._onLoadingFinished)
+        self._loaderWorker.abortedLoading.connect(self._onLoadingAborted)
         self._loaderWorker.errorOccurred.connect(self._onLoadingError)
         self._loaderWorker.start()
 
@@ -140,6 +152,8 @@ class DataAnalyzerWindow(QMainWindow):
         self.progressBar.setValue(100)
         self.progressBar.setVisible(False)
         self.sidebar.setBusy(False)
+
+        self.abortLoadButton.setVisible(False)
 
         measurements = self.engine.getMeasurements()
         if not measurements:
@@ -158,6 +172,7 @@ class DataAnalyzerWindow(QMainWindow):
 
     def _onLoadingError(self, errorMessage:str):
         self.progressBar.setVisible(False)
+        self.abortLoadButton.setVisible(False)
         self.sidebar.setBusy(False)
         self.statusLabel.setText('Error while loading logs')
         QMessageBox.critical(self, 'Processing Error', f'An error occurred while reading files:\n{errorMessage}')
@@ -308,6 +323,7 @@ class DataAnalyzerWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._loaderWorker is not None and self._loaderWorker.isRunning():
+            self._loaderWorker.cancel()
             self._loaderWorker.wait(2000)
 
         self.reportCoordinator.cleanup()
@@ -387,7 +403,26 @@ class DataAnalyzerWindow(QMainWindow):
         if mode == 'light':
             self.themeToggleButton.setText('🌙 Dark')
             self.themeToggleButton.setToolTip('Switch to Dark mode')
-            
         else:
             self.themeToggleButton.setText('☀ Light')
             self.themeToggleButton.setToolTip('Switch to Light mode')
+
+        badColor = ThemeManager.instance().colors().bad
+        self.abortLoadButton.setStyleSheet(
+            f'QPushButton {{ color: {badColor}; border-color: {badColor}; padding: 1px 10px; font-weight: 600; }}'
+        )
+
+    def _onAbortLoading(self):
+        if self._loaderWorker is not None and self._loaderWorker.isRunning():
+            self._loaderWorker.cancel()
+            self.abortLoadButton.setEnabled(False)
+            self.abortLoadButton.setText('Aborting...')
+            self.statusLabel.setText('Aborting log loading...')
+
+    def _onLoadingAborted(self):
+        self.progressBar.setVisible(False)
+        self.abortLoadButton.setVisible(False)
+        self.sidebar.setBusy(False)
+        hasExistingData = bool(self.engine.getMeasurements())
+        self.sidebar.setDataControlsEnabled(hasExistingData)
+        self.statusLabel.setText('Log loading aborted')

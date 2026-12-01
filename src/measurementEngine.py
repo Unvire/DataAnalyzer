@@ -1,6 +1,6 @@
+from multiprocessing import Pool, TimeoutError as MpTimeoutError, cpu_count
 import os
-from multiprocessing import Pool, cpu_count
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -11,7 +11,9 @@ from src.dataProcessorSpea import SpeaDataProcessor
 from src.dataSchemas import CXCY_COLUMNS, DEFAULT_VARIANT, SCALAR_COLUMNS
 
 
-def _processSingleFileWorker(task:tuple[type[AbstractDataProcessor], str, str]) -> tuple[dict[str, list[dict[str, Any]]], set[str], list[str]]:
+def _processSingleFileWorker(
+    task: tuple[type[AbstractDataProcessor], str, str],
+) -> tuple[dict[str, list[dict[str, Any]]], set[str], list[str]]:
     processorClass, fullFilePath, formattedTime = task
 
     processor: AbstractDataProcessor = processorClass()
@@ -20,14 +22,22 @@ def _processSingleFileWorker(task:tuple[type[AbstractDataProcessor], str, str]) 
     return rawRows, processor.getCxCyTests(), list(rawRows.keys())
 
 
+
+def _processFileChunkWorker(
+    chunk: list[tuple[type[AbstractDataProcessor], str, str]],
+) -> list[tuple[dict[str, list[dict[str, Any]]], set[str], list[str]]]:
+    
+    return [_processSingleFileWorker(task) for task in chunk]
+
+
 class MeasurementEngine:
     PROCESSORS_DICT: dict[str, type[AbstractDataProcessor]] = {
         'SPEA': SpeaDataProcessor,
         'FWK / Ipses / BEC': FwkDataProcessor,
-        'TestStand Grugliasco': GrugliascoDataProcessor
+        'TestStand Grugliasco': GrugliascoDataProcessor,
     }
 
-    def __init__(self, numWorkers:int|None=None):
+    def __init__(self, numWorkers: int | None = None):
         self.processorClass: type[AbstractDataProcessor] | None = None
         self.numWorkers = numWorkers or max(1, (cpu_count() or 2) - 1)
         self.measurements: dict[str, pd.DataFrame] = {}
@@ -35,7 +45,7 @@ class MeasurementEngine:
         self._cxcyTests: set[str] = set()
         self._masterSequence: list[str] = []
 
-    def setProcessorType(self, loaderType:str):
+    def setProcessorType(self, loaderType: str):
         if loaderType not in self.PROCESSORS_DICT:
             raise ValueError(f'Unknown processor type: {loaderType}')
         self.processorClass = self.PROCESSORS_DICT[loaderType]
@@ -49,86 +59,205 @@ class MeasurementEngine:
     def getMeasurements(self) -> dict[str, pd.DataFrame]:
         return self.measurements
 
-    def getTestDataFrame(self, testName:str) -> pd.DataFrame | None:
+    def getTestDataFrame(self, testName: str) -> pd.DataFrame | None:
         return self.measurements.get(testName)
 
     @staticmethod
-    def isCxCyDataFrame(df:pd.DataFrame) -> bool:
+    def isCxCyDataFrame(df: pd.DataFrame) -> bool:
         return 'CX' in df.columns and 'CY' in df.columns
 
-    def processFolder(self, folderPath:str, isAppendTests:bool=False, isSearchInSubfolders:bool=True, progressCallback=None,
-            useMultiprocessing:bool=True):
-
+    def processFolder(
+        self,
+        folderPath: str,
+        isAppendTests: bool = False,
+        isSearchInSubfolders: bool = True,
+        progressCallback: Callable[[int], None] | None = None,
+        useMultiprocessing: bool = True,
+        cancelCheck: Callable[[], bool] | None = None,
+    ):
         if self.processorClass is None:
             raise RuntimeError('Processor type has not been set')
 
-        if not isAppendTests:
-            self.clear()
+        def _abortIfRequested():
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Log loading aborted by user.')
+
+        _abortIfRequested()
 
         tempProcessor = self.processorClass()
-        candidateFiles = self._collectFiles(folderPath, isSearchInSubfolders)
+        validExts = {ext.lower() for ext in tempProcessor.FILE_EXTENSIONS}
+        candidateFiles = self._collectFiles(folderPath, isSearchInSubfolders, cancelCheck=cancelCheck)
         tasks: list[tuple[type[AbstractDataProcessor], str, str]] = []
 
-        for filePath in candidateFiles:
+        for idx, filePath in enumerate(candidateFiles):
+            if idx % 250 == 0:
+                _abortIfRequested()
             fileNameWithExt = os.path.basename(filePath)
             if '.' not in fileNameWithExt:
                 continue
 
             fileNameNoExt, fileExt = fileNameWithExt.rsplit('.', 1)
-            if fileExt.lower() not in [ext.lower() for ext in tempProcessor.FILE_EXTENSIONS]:
+            if fileExt.lower() not in validExts:
                 continue
-            
+
             formattedTime = tempProcessor.getLogDateTime(fileNameNoExt)
             tasks.append((self.processorClass, filePath, formattedTime))
 
+        _abortIfRequested()
+
         totalTasks = len(tasks)
         if totalTasks == 0:
-            self.buildDataFrames()
+            if not isAppendTests:
+                self.clear()
+            self.buildDataFrames(cancelCheck=cancelCheck)
             if progressCallback:
                 progressCallback(100)
             return self.measurements
 
+        # Stage new batch separately so aborting never corrupts previously loaded data
+        batchRows: dict[str, list[dict[str, Any]]] = {}
+        batchCxCy: set[str] = set()
+        batchSequence: list[str] = []
+        lastPct = -1
+
+        def _emitProgress(done: int):
+            nonlocal lastPct
+            if not progressCallback:
+                return
+            pct = int((done / totalTasks) * 95)
+            if pct != lastPct:
+                lastPct = pct
+                progressCallback(pct)
+
         if useMultiprocessing and totalTasks > 1:
-            with Pool(processes=min(self.numWorkers, totalTasks)) as pool:
-                for idx, (rowsByTest, cxcySet, fileOrder) in enumerate(
-                    pool.imap(_processSingleFileWorker, tasks, chunksize=16),
-                    start=1,
-                ):
-                    self._mergeFileResult(rowsByTest, cxcySet, fileOrder)
-                    if progressCallback:
-                        progressCallback(int(idx / totalTasks * 100))
+            numProc = min(self.numWorkers, totalTasks)
+            chunkSize = max(1, min(8, totalTasks // (numProc * 4) or 1))
+            taskChunks = [tasks[i:i + chunkSize] for i in range(0, totalTasks, chunkSize)]
+            with Pool(processes=numProc) as pool:
+                asyncResults = [
+                    pool.apply_async(_processFileChunkWorker, (chunk,))
+                    for chunk in taskChunks
+                ]
+                completed = 0
+                for asyncRes in asyncResults:
+                    while True:
+                        if cancelCheck and cancelCheck():
+                            pool.terminate()
+                            raise InterruptedError('Log loading aborted by user.')
+                        try:
+                            chunkResults = asyncRes.get(timeout=0.15)
+                            break
+                        except MpTimeoutError:
+                            continue
+
+                    for rowsByTest, cxcySet, fileOrder in chunkResults:
+                        completed += 1
+                        batchSequence = self._mergeInto(
+                            rowsByTest, cxcySet, fileOrder,
+                            batchRows, batchCxCy, batchSequence,
+                        )
+                    _emitProgress(completed)
         else:
             for idx, task in enumerate(tasks, start=1):
+                _abortIfRequested()
                 rowsByTest, cxcySet, fileOrder = _processSingleFileWorker(task)
-                self._mergeFileResult(rowsByTest, cxcySet, fileOrder)
-                if progressCallback:
-                    progressCallback(int(idx / totalTasks * 100))
+                batchSequence = self._mergeInto(
+                    rowsByTest, cxcySet, fileOrder,
+                    batchRows, batchCxCy, batchSequence,
+                )
+                _emitProgress(idx)
 
-        self.buildDataFrames()
+        _abortIfRequested()
 
-    def _mergeFileResult(self, rowsByTest:dict[str, list[dict[str, Any]]], cxcySet:set[str], fileOrder:list[str]):
-        self._cxcyTests.update(cxcySet)
-
-        if len(fileOrder) > len(self._masterSequence):
-            missingFromNew = [t for t in self._masterSequence if t not in fileOrder]
-            self._masterSequence = fileOrder + missingFromNew
+        # Prepare final merged structures without mutating self until DataFrames succeed
+        if isAppendTests:
+            mergedRows = {k: list(v) for k, v in self._rawRowsByTest.items()}
+            mergedCxCy = set(self._cxcyTests)
+            mergedSequence = list(self._masterSequence)
+            mergedSequence = self._mergeInto(
+                batchRows, batchCxCy, batchSequence,
+                mergedRows, mergedCxCy, mergedSequence,
+            )
         else:
+            mergedRows = batchRows
+            mergedCxCy = batchCxCy
+            mergedSequence = batchSequence
+
+        built = self._buildDataFramesFromRaw(
+            mergedRows,
+            mergedCxCy,
+            mergedSequence,
+            cancelCheck=cancelCheck,
+        )
+
+        # Atomic commit
+        self._rawRowsByTest = mergedRows
+        self._cxcyTests = mergedCxCy
+        self._masterSequence = mergedSequence
+        self.measurements = built
+
+        if progressCallback:
+            progressCallback(100)
+        return self.measurements
+
+    @staticmethod
+    def _mergeInto(
+        rowsByTest: dict[str, list[dict[str, Any]]],
+        cxcySet: set[str],
+        fileOrder: list[str],
+        targetRows: dict[str, list[dict[str, Any]]],
+        targetCxCy: set[str],
+        targetSequence: list[str],
+    ) -> list[str]:
+        targetCxCy.update(cxcySet)
+
+        if len(fileOrder) > len(targetSequence):
+            missingFromNew = [t for t in targetSequence if t not in fileOrder]
+            targetSequence = list(fileOrder) + missingFromNew
+        else:
+            existing = set(targetSequence)
             for t in fileOrder:
-                if t not in self._masterSequence:
-                    self._masterSequence.append(t)
+                if t not in existing:
+                    targetSequence.append(t)
+                    existing.add(t)
 
         for testName, rows in rowsByTest.items():
-            self._rawRowsByTest.setdefault(testName, []).extend(rows)
+            targetRows.setdefault(testName, []).extend(rows)
 
-    def buildDataFrames(self) -> dict[str, pd.DataFrame]:
+        return targetSequence
+
+    def _mergeFileResult(
+        self,
+        rowsByTest: dict[str, list[dict[str, Any]]],
+        cxcySet: set[str],
+        fileOrder: list[str],
+    ):
+        self._masterSequence = self._mergeInto(
+            rowsByTest,
+            cxcySet,
+            fileOrder,
+            self._rawRowsByTest,
+            self._cxcyTests,
+            self._masterSequence,
+        )
+
+    @staticmethod
+    def _buildDataFramesFromRaw(
+        rawRowsByTest: dict[str, list[dict[str, Any]]],
+        cxcyTests: set[str],
+        masterSequence: list[str],
+        cancelCheck: Callable[[], bool] | None = None,
+    ) -> dict[str, pd.DataFrame]:
         built: dict[str, pd.DataFrame] = {}
-        orderedKeys = self._masterSequence if self._masterSequence else list(self._rawRowsByTest.keys())
+        orderedKeys = masterSequence if masterSequence else list(rawRowsByTest.keys())
 
         for testName in orderedKeys:
-            if testName not in self._rawRowsByTest:
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Log loading aborted by user.')
+            if testName not in rawRowsByTest:
                 continue
-            rows = self._rawRowsByTest[testName]
-            if testName in self._cxcyTests:
+            rows = rawRowsByTest[testName]
+            if testName in cxcyTests:
                 df = pd.DataFrame(rows, columns=CXCY_COLUMNS)
                 if not df.empty:
                     df['Site'] = df['Site'].astype(str)
@@ -147,12 +276,26 @@ class MeasurementEngine:
                     df['SerialNumber'] = df['SerialNumber'].astype(str)
             built[testName] = df
 
-        self.measurements = built
+        return built
+
+    def buildDataFrames(self, cancelCheck: Callable[[], bool] | None = None) -> dict[str, pd.DataFrame]:
+        self.measurements = self._buildDataFramesFromRaw(
+            self._rawRowsByTest,
+            self._cxcyTests,
+            self._masterSequence,
+            cancelCheck=cancelCheck,
+        )
         return self.measurements
 
     @staticmethod
-    def _collectFiles(folderPath: str, isSearchInSubfolders: bool) -> list[str]:
+    def _collectFiles(
+        folderPath: str,
+        isSearchInSubfolders: bool,
+        cancelCheck: Callable[[], bool] | None = None,
+    ) -> list[str]:
         if not isSearchInSubfolders:
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Log loading aborted by user.')
             return [
                 os.path.join(folderPath, entry)
                 for entry in os.listdir(folderPath)
@@ -161,6 +304,8 @@ class MeasurementEngine:
 
         collected: list[str] = []
         for root, _, files in os.walk(folderPath):
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Log loading aborted by user.')
             for fileName in files:
                 collected.append(os.path.join(root, fileName))
         return collected
