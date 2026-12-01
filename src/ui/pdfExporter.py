@@ -76,6 +76,8 @@ class PdfReportExporter(QObject):
     via file:// (bypassing Qt's 2 MB setHtml limit) and prints A4 Landscape PDF.
     Must live on the main Qt GUI thread.
     """
+    _WATCHDOG_MS = 90_000
+    _PRINT_TIMEOUT_MS = 180_000
     progressChanged = Signal(int, str)
     finishedExport = Signal(bool, str)
 
@@ -96,7 +98,7 @@ class PdfReportExporter(QObject):
 
         self._timeoutTimer = QTimer(self)
         self._timeoutTimer.setSingleShot(True)
-        self._timeoutTimer.setInterval(90_000)
+        self._timeoutTimer.setInterval(self._WATCHDOG_MS)
         self._timeoutTimer.timeout.connect(self._onTimeout)
 
     def _ensureOffscreenView(self):
@@ -159,19 +161,25 @@ class PdfReportExporter(QObject):
         self._page.load(QUrl.fromLocalFile(self._tempHtmlPath))
 
     def _onLoadFinished(self, ok: bool):
+        if self._readyHandled:
+            return
+        
         self._pageLoaded = ok
         if not ok:
             self._stopTimers()
             self._cleanupTemp()
             self.finishedExport.emit(False, 'Failed to load HTML report into Chromium engine.')
             return
+        
         self._lastDiag = 'HTML loaded, rendering charts'
-        if not self._readyHandled:
-            self._pollTimer.start()
+        self._timeoutTimer.start(self._WATCHDOG_MS)
+        self._pollTimer.start()
 
-    def _onChartProgress(self, done:int, total:int):
+    def _onChartProgress(self, done: int, total: int):
         if self._readyHandled or total <= 0:
             return
+        
+        self._timeoutTimer.start(self._WATCHDOG_MS)
         self._lastDiag = f'rendered {done}/{total} chart(s)'
         pct = 20 + int((done / total) * 55)
         self.progressChanged.emit(pct, f'Rendering charts for PDF ({done}/{total})...')
@@ -212,10 +220,12 @@ class PdfReportExporter(QObject):
     def _onReportReady(self):
         if self._readyHandled or self._page is None:
             return
+        
         self._readyHandled = True
         self._pollTimer.stop()
+        self._timeoutTimer.start(self._PRINT_TIMEOUT_MS)
         self._lastDiag = 'printing PDF'
-        self.progressChanged.emit(80, 'Printing vector PDF (A4 Landscape)...')
+        self.progressChanged.emit(80, 'Printing PDF (A4 Landscape)...')
 
         layout = QPageLayout(
             QPageSize(QPageSize.PageSizeId.A4),
@@ -225,7 +235,10 @@ class PdfReportExporter(QObject):
         )
         self._page.printToPdf(self._outputPdfPath, layout)
 
-    def _onPdfFinished(self, filePath:str, success:bool):
+    def _onPdfFinished(self, filePath: str, success: bool):
+        if self._outputPdfPath and filePath != self._outputPdfPath:
+            return
+        
         self._stopTimers()
         self._cleanupTemp()
         if success:
@@ -272,3 +285,10 @@ class PdfReportExporter(QObject):
             self._view.deleteLater()
             self._view = None
         self._page = None
+
+    def cancel(self):
+        self._readyHandled = True
+        self._stopTimers()
+        if self._page is not None:
+            self._page.load(QUrl('about:blank'))
+        self._cleanupTemp()

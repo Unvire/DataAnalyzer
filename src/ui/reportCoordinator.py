@@ -183,6 +183,8 @@ class ReportCoordinator(QObject):
     def _onCancelRequested(self):
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
+
+        self._pdfExporter.cancel()
         self._closeProgress()
         self.statusMessage.emit('Report generation cancelled.')
 
@@ -213,7 +215,6 @@ class ReportCoordinator(QObject):
             
             dialog = self._progressDialog
             if dialog is not None:
-                dialog.setCancelButton(None)
                 dialog.setLabelText('Rendering charts for PDF export...')
                 dialog.setValue(65)
             self._pdfExporter.exportHtmlToPdf(report.htmlForPdf, self._pendingPdfPath)

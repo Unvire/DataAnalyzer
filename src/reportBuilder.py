@@ -161,9 +161,7 @@ def _capabilityStatus(val: float | None) -> str:
 def _yieldStatus(val:float|None) -> str:
     if val is None or not math.isfinite(val):
         return ''
-    if val >= 99.5:
-        return 'st-ok'
-    return 'st-warn' if val >= 98.0 else 'st-bad'
+    return _statusCssClass(ProcessParameterCalculator.gradeYield(val))
 
 
 def _siteDeltaStatus(val: float | None) -> str:
@@ -252,6 +250,14 @@ class ReportBuilder:
             cardIdx += 1
 
         total = len(cardJobs)
+        estPdfCharts = total * max(1, len(config.chartTypes))
+        if estPdfCharts > 300:
+            pdfMaxPoints = min(config.maxPointsPerTrace, 250)
+        elif estPdfCharts > 80:
+            pdfMaxPoints = min(config.maxPointsPerTrace, 400)
+        else:
+            pdfMaxPoints = config.maxPointsPerTrace
+            
         if progressCallback:
             progressCallback(2, f'Preparing {total} report section(s)...')
 
@@ -261,9 +267,16 @@ class ReportBuilder:
             idx, testName, varOverride, displayTitle = job
             if cancelCheck and cancelCheck():
                 return None
-            
-            return self._buildSingleTestCard(testIndex=idx, displayTitle=displayTitle, rawDf=measurements[testName],
-                config=config, variantOverride=varOverride, buildPdfSpecs=includePdfHtml)
+
+            return self._buildSingleTestCard(
+                testIndex=idx,
+                displayTitle=displayTitle,
+                rawDf=measurements[testName],
+                config=config,
+                variantOverride=varOverride,
+                buildPdfSpecs=includePdfHtml,
+                pdfMaxPoints=pdfMaxPoints,
+            )
 
         if total >= 3 and self._maxWorkers > 1:
             with ThreadPoolExecutor(max_workers=min(self._maxWorkers, total)) as executor:
@@ -350,8 +363,16 @@ class ReportBuilder:
         return BuiltReport(htmlInteractive=htmlInteractive, htmlForPdf=htmlForPdf, chartCount=len(interactiveSpecs),
             sectionCount=len(cardResults))
 
-    def _buildSingleTestCard(self, testIndex:int, displayTitle:str, rawDf:pd.DataFrame, config:PlotsReportConfig,
-            variantOverride:str|None=None, buildPdfSpecs:bool=False) -> tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
+    def _buildSingleTestCard(
+        self,
+        testIndex: int,
+        displayTitle: str,
+        rawDf: pd.DataFrame,
+        config: PlotsReportConfig,
+        variantOverride: str | None = None,
+        buildPdfSpecs: bool = False,
+        pdfMaxPoints: int | None = None,
+    ) -> tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
         
         calculator = ProcessParameterCalculator()
         plotGen = PlotlyChartGenerator()
@@ -512,7 +533,7 @@ class ReportBuilder:
             if buildPdfSpecs:
                 pdfSpec = prepareFigureForReport(
                     fig,
-                    maxPointsPerTrace=config.maxPointsPerTrace,
+                    maxPointsPerTrace=pdfMaxPoints if pdfMaxPoints is not None else config.maxPointsPerTrace,
                     stripHoverData=True,
                     height=baseHeight,
                     expectedWidth=expectedWidth,
@@ -1388,7 +1409,8 @@ class ReportBuilder:
         )
         eagerBodyCss = (
             'body { background: #ffffff; padding: 0; } '
-            '.page-wrap { width: 1040px; max-width: 1040px; margin: 0 auto; }'
+            '.page-wrap { width: 1040px; max-width: 1040px; margin: 0 auto; } '
+            '.chart-box, .plotly-slot { contain: layout style; }'
             if isEager else ''
         )
 
@@ -1422,6 +1444,10 @@ class ReportBuilder:
   const PLOT_CONFIG = {configJson};
   const IS_EAGER = {'true' if isEager else 'false'};
   const RENDERED = new Set();
+  const allIds = Object.keys(CHART_SPECS);
+  const USE_RASTER = IS_EAGER && allIds.length > 50;
+  const RASTER_SCALE = allIds.length > 250 ? 1.35 : 1.75;
+  const pageWrap = document.querySelector('.page-wrap');
 
   function renderOne(id) {{
     if (RENDERED.has(id)) return Promise.resolve();
@@ -1435,41 +1461,84 @@ class ReportBuilder:
       return Promise.reject(new Error(msg));
     }}
     RENDERED.add(id);
-    el.innerHTML = '';
     const layout = Object.assign({{}}, spec.layout || {{}});
+
     if (IS_EAGER) {{
       const explicitW = parseInt(el.getAttribute('data-pdf-width') || '0', 10);
-      const rectW = Math.floor(el.getBoundingClientRect().width || 0);
       const isTwoCol = Boolean(el.closest('.two-col')) || (Boolean(el.closest('.three-bento')) && !Boolean(el.closest('.span-2')));
-      const fallbackW = explicitW >= 260 ? explicitW : (isTwoCol ? 486 : 996);
-      const w = (rectW >= 260 && Math.abs(rectW - fallbackW) <= 40) ? rectW : fallbackW;
+      const w = explicitW >= 260 ? explicitW : (isTwoCol ? 486 : 996);
+      const h = parseInt(layout.height || el.style.height || '320', 10) || 320;
       el.style.width = w + 'px';
       layout.width = w;
+      layout.height = h;
       layout.autosize = false;
+
+      try {{
+        let jobPromise;
+        if (USE_RASTER) {{
+          jobPromise = Plotly.toImage(
+            {{ data: spec.data || [], layout: layout }},
+            {{ format: 'png', width: w, height: h, scale: RASTER_SCALE }}
+          ).then(function(dataUrl) {{
+            el.innerHTML = '<img src="' + dataUrl + '" style="width:100%;height:100%;display:block;" />';
+          }}).catch(function(err) {{
+            el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
+          }});
+        }} else {{
+          el.innerHTML = '';
+          jobPromise = Plotly.newPlot(el, spec.data || [], layout, PLOT_CONFIG).catch(function(err) {{
+            el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
+          }});
+        }}
+        const guard = new Promise(function(resolve) {{ setTimeout(resolve, 15000); }});
+        return Promise.race([jobPromise, guard]);
+      }} catch (err) {{
+        el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
+        return Promise.resolve();
+      }}
     }}
+
+    el.innerHTML = '';
     try {{
-      const plotPromise = Plotly.newPlot(el, spec.data || [], layout, PLOT_CONFIG).catch(function(err) {{
+      return Plotly.newPlot(el, spec.data || [], layout, PLOT_CONFIG).catch(function(err) {{
         el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
       }});
-      if (!IS_EAGER) return plotPromise;
-      const guard = new Promise(function(resolve) {{
-        setTimeout(resolve, 15000);
-      }});
-      return Promise.race([plotPromise, guard]);
     }} catch (err) {{
       el.innerHTML = '<div class="chart-placeholder">Chart render error: ' + err + '</div>';
       return Promise.resolve();
     }}
   }}
 
-  const allIds = Object.keys(CHART_SPECS);
-
   if (IS_EAGER) {{
     window.__REPORT_TOTAL__ = allIds.length;
     window.__REPORT_STATE__ = 'queued';
     let started = false;
     let cursor = 0;
-    const BATCH_SIZE = 2;
+    const BATCH_SIZE = 4;
+
+    function finishEager() {{
+      if (USE_RASTER && pageWrap) {{
+        pageWrap.style.display = '';
+        const imgs = Array.prototype.slice.call(pageWrap.querySelectorAll('.plotly-slot img'));
+        const decodeAll = Promise.all(imgs.map(function(img) {{
+          return img.decode ? img.decode().catch(function() {{}}) : Promise.resolve();
+        }}));
+        const guard = new Promise(function(resolve) {{ setTimeout(resolve, 5000); }});
+        Promise.race([decodeAll, guard]).then(function() {{
+          window.__REPORT_STATE__ = 'done';
+          setTimeout(function() {{
+            window.__REPORT_READY__ = true;
+            console.log('__REPORT_READY__');
+          }}, 60);
+        }});
+      }} else {{
+        window.__REPORT_STATE__ = 'done';
+        setTimeout(function() {{
+          window.__REPORT_READY__ = true;
+          console.log('__REPORT_READY__');
+        }}, 80);
+      }}
+    }}
 
     function runNextBatch() {{
       if (typeof Plotly === 'undefined') {{
@@ -1478,11 +1547,7 @@ class ReportBuilder:
         return;
       }}
       if (cursor >= allIds.length) {{
-        window.__REPORT_STATE__ = 'done';
-        setTimeout(function() {{
-          window.__REPORT_READY__ = true;
-          console.log('__REPORT_READY__');
-        }}, 120);
+        finishEager();
         return;
       }}
       window.__REPORT_STATE__ = 'rendering';
@@ -1491,7 +1556,7 @@ class ReportBuilder:
       Promise.all(slice.map(renderOne)).then(function() {{
         window.__REPORT_DONE__ = Math.min(cursor, allIds.length);
         console.log('__REPORT_PROGRESS__:' + window.__REPORT_DONE__ + '/' + allIds.length);
-        setTimeout(runNextBatch, 10);
+        setTimeout(runNextBatch, 0);
       }}, function(err) {{
         window.__REPORT_ERROR__ = String(err);
         console.log('__REPORT_ERROR__:' + window.__REPORT_ERROR__);
@@ -1501,7 +1566,10 @@ class ReportBuilder:
     function kickOff() {{
       if (started) return;
       started = true;
-      setTimeout(runNextBatch, 20);
+      if (USE_RASTER && pageWrap) {{
+        pageWrap.style.display = 'none';
+      }}
+      setTimeout(runNextBatch, 10);
     }}
 
     if (document.readyState === 'complete' || document.readyState === 'interactive') {{
