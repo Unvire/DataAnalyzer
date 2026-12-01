@@ -2,69 +2,21 @@ import math
 import re
 
 import pandas as pd
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
 from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption
 from src.measurementEngine import MeasurementEngine
-from src.pivotAnalyzer import PivotAnalyzer, naturalSortKey
+from src.pivotAnalyzer import PivotAnalyzer
 from src.processCalculator import ProcessParameterCalculator
 from src.reportBuilder import PivotReportConfig, PlotsReportConfig, YieldReportConfig
-
-
-def _collectSortedVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
-    found: set[str] = set()
-    for df in measurements.values():
-        if df is not None and not df.empty and 'Variant' in df.columns:
-            found.update(df['Variant'].dropna().astype(str).unique().tolist())
-    return sorted(found, key=naturalSortKey)
-
-
-class CheckableRangeListWidget(QListWidget):
-    """QListWidget supporting Shift + Left Click range checking (from-to)."""
-    rangeCheckApplied = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._lastClickedRow = -1
-
-    def mousePressEvent(self, event):
-        pos = event.position().toPoint() if hasattr(event, 'position') else event.pos()
-        item = self.itemAt(pos)
-        
-        # Shift + Left Click on any row in the list
-        if event.button() == Qt.MouseButton.LeftButton and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) and item:
-            currentRow = self.row(item)
-            if self._lastClickedRow >= 0 and self._lastClickedRow != currentRow:
-                anchorItem = self.item(self._lastClickedRow)
-                # Apply the state of the anchor item (or toggle if anchor is missing)
-                targetState = anchorItem.checkState() if anchorItem else (
-                    Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
-                )
-                start = min(self._lastClickedRow, currentRow)
-                end = max(self._lastClickedRow, currentRow)
-
-                self.blockSignals(True)
-                for r in range(start, end + 1):
-                    it = self.item(r)
-                    if it:
-                        it.setCheckState(targetState)
-                self.blockSignals(False)
-
-                self._lastClickedRow = currentRow
-                self.setCurrentItem(item)
-                self.rangeCheckApplied.emit()
-                event.accept()
-                return
-
-        if item:
-            self._lastClickedRow = self.row(item)
-        super().mousePressEvent(event)
+from src.dataSchemas import collectSortedVariants
+from src.ui.uiHelpers import CheckableRangeListWidget, getSelectedVariant, populateVariantCombo
 
 
 class _ReportOutputSection(QGroupBox):
@@ -135,7 +87,7 @@ class PlotsReportDialog(QDialog):
 
         self._measurements = measurements
         self._allTestNames = list(measurements.keys())
-        self._allVariants = _collectSortedVariants(measurements)
+        self._allVariants = collectSortedVariants(measurements)
         self._cxcyTests = {
             name for name, df in measurements.items()
             if df is not None and MeasurementEngine.isCxCyDataFrame(df)
@@ -250,12 +202,12 @@ class PlotsReportDialog(QDialog):
         self.metricsCombo.addItem('Full Diagnostics (All StatsPanel indicators)', userData='full')
 
         self.variantCombo = QComboBox()
-        if len(self._allVariants) == 1:
-            self.variantCombo.addItem(self._allVariants[0], userData='All variants')
-        else:
-            self.variantCombo.addItem('All variants', userData='All variants')
-            for varName in self._allVariants:
-                self.variantCombo.addItem(varName, userData=varName)
+        populateVariantCombo(
+            self.variantCombo,
+            self._allVariants,
+            singleTooltipPrefix='Single variant in loaded batch',
+            preserveSelection=False,
+        )
         initVar = self._currentOptions.get('variant', 'All variants')
         idxVar = self.variantCombo.findData(initVar)
         if idxVar >= 0:
@@ -373,8 +325,7 @@ class PlotsReportDialog(QDialog):
         self.buttonBox.rejected.connect(self.reject)
 
     def _getSelectedVariant(self) -> str:
-        data = self.variantCombo.currentData()
-        return str(data) if data else 'All variants'
+        return getSelectedVariant(self.variantCombo)
 
     def _onVariantChanged(self, *_):
         self._quickMetricsCache = None
@@ -664,14 +615,17 @@ class PlotsReportDialog(QDialog):
     
 
     def _syncAllCheckedFromList(self):
-        """Synchronizes internal checked set after a bulk Shift+Click range operation."""
-        self._checkedTests.clear()
         for i in range(self.testList.count()):
             it = self.testList.item(i)
+            name = it.data(Qt.ItemDataRole.UserRole)
+            if not name:
+                continue
+
             if it.checkState() == Qt.CheckState.Checked:
-                name = it.data(Qt.ItemDataRole.UserRole)
-                if name:
-                    self._checkedTests.add(name)
+                self._checkedTests.add(name)
+            else:
+                self._checkedTests.discard(name)
+                
         self._updateSelectionInfo()
         self._syncLimitOptions()
 

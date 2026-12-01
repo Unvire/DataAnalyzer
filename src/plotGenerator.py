@@ -1,4 +1,3 @@
-import colorsys
 from dataclasses import dataclass
 import re
 
@@ -10,6 +9,12 @@ from src.siFormatter import (
     calculateLinthresh, formatAxisTitle, generateSymlogTicks,
     getSiScale, isSentinelLimit, symlogTransform,
 )
+from src.plotStyle import (
+    BG_COLOR, GRID_COLOR, HIGHLIGHT_SN_COLOR, LSL_COLOR, MUTED_TEXT_COLOR,
+    OK_COLOR, PLOT_BG_COLOR, SITE_PALETTE, TEXT_COLOR, USL_COLOR,
+    createEmptyFigure, getPaletteColor,
+)
+from src.processCalculator import ProcessParameterCalculator
 
 
 @dataclass
@@ -37,15 +42,16 @@ class _ScalarScaleContext:
 
 class PlotlyChartGenerator:
     DELTA_LIMITS_PERCENTAGE = 0.05
-    BG_COLOR = '#1e1f22'
-    PLOT_BG_COLOR = '#26282e'
-    GRID_COLOR = '#35373c'
-    TEXT_COLOR = '#dfe1e5'
-    MUTED_TEXT_COLOR = '#9da0a8'
-    LSL_COLOR = '#ef5350'
-    USL_COLOR = '#ffa726'
-    MEAN_COLOR = '#66bb6a'
-    HIGHLIGHT_SN_COLOR = '#ffe600'
+    BG_COLOR = BG_COLOR
+    PLOT_BG_COLOR = PLOT_BG_COLOR
+    GRID_COLOR = GRID_COLOR
+    TEXT_COLOR = TEXT_COLOR
+    MUTED_TEXT_COLOR = MUTED_TEXT_COLOR
+    LSL_COLOR = LSL_COLOR
+    USL_COLOR = USL_COLOR
+    MEAN_COLOR = OK_COLOR
+    HIGHLIGHT_SN_COLOR = HIGHLIGHT_SN_COLOR
+    SITE_PALETTE = SITE_PALETTE
 
     SITE_PALETTE = [
         '#4c8dff',
@@ -468,7 +474,7 @@ class PlotlyChartGenerator:
         nonZero = np.abs(finiteVals[finiteVals != 0.0])
         dataRef = float(np.median(nonZero)) if nonZero.size > 0 else None
 
-        lslRaw, uslRaw = self._resolveScalarLimits(df, limitsMode)
+        lslRaw, uslRaw = ProcessParameterCalculator._resolveScalarLimits(df, limitsMode)
         hasValidLsl = not isSentinelLimit(lslRaw, dataRef)
         hasValidUsl = not isSentinelLimit(uslRaw, dataRef)
 
@@ -503,17 +509,6 @@ class PlotlyChartGenerator:
         return _ScalarScaleContext(prefix=prefix, scaleFactor=scaleFactor, unitSuffix=unitSuffix, scaledValuesAll=scaledValuesAll,
             hasValidLsl=hasValidLsl, hasValidUsl=hasValidUsl, lslScaled=lslScaled, uslScaled=uslScaled, lslPlot=lslPlot,
             uslPlot=uslPlot, useSymlog=useSymlog, linthresh=linthresh)
-    
-
-    @staticmethod
-    def _resolveScalarLimits(df: pd.DataFrame, limitsMode: str) -> tuple[float | None, float | None]:
-        if df.empty or 'LSL' not in df.columns or 'USL' not in df.columns:
-            return None, None
-        sortedDf = df.sort_values(by='TestDate', kind='mergesort')
-        row = sortedDf.iloc[0] if limitsMode == 'Oldest' else sortedDf.iloc[-1]
-        lsl = float(row['LSL']) if pd.notna(row['LSL']) else None
-        usl = float(row['USL']) if pd.notna(row['USL']) else None
-        return lsl, usl
     
 
     @staticmethod
@@ -938,35 +933,10 @@ class PlotlyChartGenerator:
         numBins = max(8, min(80, min(binsFd, max(binsRice, binsSturges))))
         return dataRange / numBins
 
-    def _createEmptyFigure(self, message:str) -> go.Figure:
-        fig = go.Figure()
-        fig.update_layout(
-            paper_bgcolor=self.BG_COLOR,
-            plot_bgcolor=self.BG_COLOR,
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            annotations=[
-                dict(
-                    text=message,
-                    xref='paper',
-                    yref='paper',
-                    x=0.5,
-                    y=0.5,
-                    showarrow=False,
-                    font=dict(size=14, color=self.MUTED_TEXT_COLOR),
-                )
-            ],
-        )
-        return fig
+    @staticmethod
+    def _createEmptyFigure(message: str) -> go.Figure:
+        return createEmptyFigure(message)
 
-    def _getSiteColor(self, idx: int) -> str:
-        if idx < len(self.SITE_PALETTE):
-            return self.SITE_PALETTE[idx]
-
-        # Calculate distinct colors using golden-angle HSL progression
-        step = idx - len(self.SITE_PALETTE) + 1
-        hue = ((step * 137.508) % 360.0) / 360.0
-        lightness = 0.56 + (step % 3) * 0.08
-        saturation = 0.75 if step % 2 == 0 else 0.88
-        r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
-        return f'#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}'
+    @staticmethod
+    def _getSiteColor(idx: int) -> str:
+        return getPaletteColor(idx)

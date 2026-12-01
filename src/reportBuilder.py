@@ -19,12 +19,13 @@ from src.limitSets import (
     filterRowsInLimits,
 )
 from src.measurementEngine import MeasurementEngine
-from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult, naturalSortKey
+from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult
 from src.plotGenerator import PlotlyChartGenerator
 from src.processCalculator import ProcessParameterCalculator
 from src.reportTheme import prepareFigureForReport, syncFigureHeight
 from src.siFormatter import formatSiValue, getSiScale, shouldAutoLogScale
 from src.yieldParetoAnalyzer import BatchSummaryResult, YieldParetoAnalyzer
+from src.dataSchemas import collectSortedVariants, naturalSortKey
 
 
 _PLOTLY_JS_CACHE: str | None = None
@@ -138,7 +139,7 @@ def _formatFloat(val:float|None, fmt:str='.2f', suffix:str='') -> str:
     return f'{val:{fmt}}{suffix}'
 
 
-def _statusCssClass(status:str|None) -> str:
+def _statusCssClass(status: str | None) -> str:
     s = (status or '').strip().lower()
     if s in ('ok', 'good', 'pass', 'green'):
         return 'st-ok'
@@ -146,15 +147,15 @@ def _statusCssClass(status:str|None) -> str:
         return 'st-warn'
     if s in ('bad', 'fail', 'error', 'red'):
         return 'st-bad'
+    if s == 'blue':
+        return 'st-blue'
     return ''
 
 
-def _capabilityStatus(val:float|None) -> str:
+def _capabilityStatus(val: float | None) -> str:
     if val is None or not math.isfinite(val):
         return ''
-    if val >= 1.33:
-        return 'st-ok'
-    return 'st-warn' if val >= 1.0 else 'st-bad'
+    return _statusCssClass(ProcessParameterCalculator.gradeCapability(val))
 
 
 def _yieldStatus(val:float|None) -> str:
@@ -165,25 +166,10 @@ def _yieldStatus(val:float|None) -> str:
     return 'st-warn' if val >= 98.0 else 'st-bad'
 
 
-def _siteDeltaStatus(val:float|None) -> str:
+def _siteDeltaStatus(val: float | None) -> str:
     if val is None or not math.isfinite(val):
         return ''
-    if val <= 10.0:
-        return 'st-ok'
-    return 'st-warn' if val <= 25.0 else 'st-bad'
-
-
-def _collectVariants(measurements:dict[str, pd.DataFrame]|None, testNames:list[str]|None=None) -> list[str]:
-    if not measurements:
-        return []
-    
-    keys = testNames if testNames is not None else list(measurements.keys())
-    found: set[str] = set()
-    for name in keys:
-        df = measurements.get(name)
-        if df is not None and not df.empty and 'Variant' in df.columns:
-            found.update(df['Variant'].dropna().astype(str).unique().tolist())
-    return sorted(found, key=naturalSortKey)
+    return _statusCssClass(ProcessParameterCalculator.gradeSiteDelta(val))
 
 
 def _formatVariantDisplay(selectedVariant:str, detectedVariants:list[str]) -> str:
@@ -243,7 +229,7 @@ class ReportBuilder:
         if not validTests:
             raise ValueError('No valid tests selected for report generation.')
 
-        detectedVariants = _collectVariants(measurements, validTests)
+        detectedVariants = collectSortedVariants(measurements, validTests)
 
         # Build work items — optionally splitting multi-variant tests into separate cards
         cardJobs: list[tuple[int, str, str | None, str]] = []
@@ -850,7 +836,7 @@ class ReportBuilder:
                 pct = 15 + int(((idx + 1) / max(1, len(chartModes))) * 50)
                 progressCallback(pct, f'Prepared chart: {metricMode}')
 
-        detectedVariants = _collectVariants(measurements) if measurements else []
+        detectedVariants = collectSortedVariants(measurements) if measurements else []
         variantDisplay = _formatVariantDisplay(config.variant, detectedVariants)
 
         variantSummaryHtml = ''
@@ -1239,7 +1225,7 @@ class ReportBuilder:
                 f'</section>'
             )
 
-        detectedVariants = _collectVariants(activeMeasurements, validTests)
+        detectedVariants = collectSortedVariants(activeMeasurements, validTests)
         variantDisplay = (
             _formatVariantDisplay('All variants', detectedVariants)
             if config.rowMode.lower() == 'variant'
@@ -1335,24 +1321,9 @@ class ReportBuilder:
                     continue
 
                 formatted = PivotAnalyzer.formatMetricValue(num, result.metricName, result.unitPrefix)
-                cssCls = ''
-                if np.isfinite(num):
-                    if result.metricName == 'Fails':
-                        cssCls = 'st-bad' if num > 0 else 'st-ok'
-                    elif result.metricName == 'Yield (%)':
-                        cssCls = _yieldStatus(num)
-                    elif result.metricName == 'Ppk':
-                        cssCls = _capabilityStatus(num)
-                    elif result.metricName in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
-                        if abs(num) >= 25.0:
-                            cssCls = 'st-bad' if num > 0 else 'st-blue'
-                        elif abs(num) >= 10.0:
-                            cssCls = 'st-warn'
-                    elif result.metricName == 'Dev. vs Group (Z-score)':
-                        if abs(num) >= 2.0:
-                            cssCls = 'st-bad' if num > 0 else 'st-blue'
-                        elif abs(num) >= 1.2:
-                            cssCls = 'st-warn'
+                cssCls = _statusCssClass(
+                    ProcessParameterCalculator.gradePivotCell(num, result.metricName)
+                )
 
                 summaryColCls = ' summary-col' if c == (nCols - 1) else ''
                 cells.append(f'<td class="num {cssCls}{summaryColCls}">{_esc(formatted)}</td>')

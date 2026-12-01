@@ -1,22 +1,20 @@
-import colorsys
 from dataclasses import dataclass, field
 import math
-import re
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
-from src.dataSchemas import DEFAULT_VARIANT
 from src.limitSets import splitTestByLimitSets
 from src.measurementEngine import MeasurementEngine
 from src.processCalculator import ProcessParameterCalculator
 from src.siFormatter import formatAxisTitle, formatSiValue, getSiScale, isSentinelLimit
-
-
-def naturalSortKey(text: str) -> list[int | str]:
-    parts = re.split(r'(\d+)', str(text))
-    return [int(p) if p.isdigit() else p.lower() for p in parts]
+from src.dataSchemas import DEFAULT_VARIANT, naturalSortKey
+from src.plotStyle import (
+    BG_COLOR, GRID_COLOR, LSL_COLOR, MUTED_TEXT_COLOR, PLOT_BG_COLOR,
+    SITE_PALETTE, TEXT_COLOR, USL_COLOR,
+    createEmptyFigure, getPaletteColor, makeUniqueShortLabels,
+)
 
 
 @dataclass
@@ -43,24 +41,14 @@ class PivotMatrixResult:
 
 
 class PivotAnalyzer:
-    BG_COLOR = '#1e1f22'
-    PLOT_BG_COLOR = '#26282e'
-    GRID_COLOR = '#35373c'
-    TEXT_COLOR = '#dfe1e5'
-    MUTED_TEXT_COLOR = '#9da0a8'
-    LSL_COLOR = '#ef5350'
-    USL_COLOR = '#ffa726'
-
-    SITE_PALETTE = [
-        '#4c8dff',
-        '#26c6da',
-        '#ab47bc',
-        '#ffca28',
-        '#ec407a',
-        '#66bb6a',
-        '#ff7043',
-        '#8d6e63',
-    ]
+    BG_COLOR = BG_COLOR
+    GRID_COLOR = GRID_COLOR 
+    LSL_COLOR = LSL_COLOR
+    MUTED_TEXT_COLOR = MUTED_TEXT_COLOR 
+    PLOT_BG_COLOR = PLOT_BG_COLOR
+    SITE_PALETTE = SITE_PALETTE 
+    TEXT_COLOR = TEXT_COLOR 
+    USL_COLOR = USL_COLOR
 
     SCALAR_METRICS = [
         'Dev. vs Group (% tol.)',
@@ -1195,50 +1183,14 @@ class PivotAnalyzer:
 
         return [[0.0, '#1f3b5c'], [0.5, '#26c6da'], [1.0, '#ffd600']], None, None, None
 
-    def _createEmptyFigure(self, message:str) -> go.Figure:
-        fig = go.Figure()
-        fig.update_layout(
-            paper_bgcolor=self.BG_COLOR,
-            plot_bgcolor=self.BG_COLOR,
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            annotations=[
-                dict(
-                    text=message.replace('\n', '<br>'),
-                    xref='paper',
-                    yref='paper',
-                    x=0.5,
-                    y=0.5,
-                    showarrow=False,
-                    font=dict(size=14, color=self.MUTED_TEXT_COLOR),
-                )
-            ],
-        )
-        return fig
+    @staticmethod
+    def _createEmptyFigure(message: str) -> go.Figure:
+        return createEmptyFigure(message)
 
     @staticmethod
     def _makeUniqueShortLabels(names: list[str], maxLen: int = 32) -> list[str]:
-        """Keep both prefix and distinguishing suffix (e.g. [80 k, 150 k]) when shortening long names."""
-        counts: dict[str, int] = {}
-        labels: list[str] = []
-        tailLen = 14
-        headLen = max(8, maxLen - tailLen - 1)
+        return makeUniqueShortLabels(names, maxLen=maxLen, keepTail=True)
 
-        for name in names:
-            if len(name) <= maxLen:
-                short = name
-            else:
-                short = f'{name[:headLen]}…{name[-tailLen:]}'
-            counts[short] = counts.get(short, 0) + 1
-            labels.append(f'{short} ({counts[short]})' if counts[short] > 1 else short)
-        return labels
-
-    def _getColor(self, idx: int) -> str:
-        if idx < len(self.SITE_PALETTE):
-            return self.SITE_PALETTE[idx]
-        step = idx - len(self.SITE_PALETTE) + 1
-        hue = ((step * 137.508) % 360.0) / 360.0
-        lightness = 0.56 + (step % 3) * 0.08
-        saturation = 0.75 if step % 2 == 0 else 0.88
-        r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
-        return f'#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}'
+    @staticmethod
+    def _getColor(idx: int) -> str:
+        return getPaletteColor(idx)

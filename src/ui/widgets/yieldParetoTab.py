@@ -7,12 +7,12 @@ import pandas as pd
 from PySide6.QtCore import QModelIndex, QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+    QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMenu, QPushButton, QSizePolicy, QSplitter,
     QTableView, QVBoxLayout, QWidget,
 )
 
-from src.processCalculator import METRIC_HELP
+from src.processCalculator import METRIC_HELP, ProcessParameterCalculator
 from src.siFormatter import formatSiValue
 from src.ui.themeManager import ThemeManager
 from src.ui.widgets.dataTableModel import PandasTableModel
@@ -20,6 +20,8 @@ from src.ui.widgets.exportActionsBar import ExportActionsBar
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.workers import YieldAnalysisWorker
 from src.yieldParetoAnalyzer import BatchSummaryResult, YieldParetoAnalyzer
+from src.dataSchemas import collectSortedVariants
+from src.ui.uiHelpers import exportDataFrameToCsv, getSelectedVariant, populateVariantCombo
 
 
 class YieldSummaryTableModel(PandasTableModel):
@@ -192,21 +194,16 @@ class YieldSummaryTableModel(PandasTableModel):
         colors = ThemeManager.instance().colors()
         if colName == 'Fails':
             return colors.qcolor('bad' if int(value) > 0 else 'ok')
+        
         if colName == 'YieldPct':
-            v = float(value)
-            if v >= 99.5:
-                return colors.qcolor('ok')
-            return colors.qcolor('warn' if v >= 98.0 else 'bad')
+            return colors.qcolor(ProcessParameterCalculator.gradeYield(float(value)))
+        
         if colName in ('Ppk', 'Cpk', 'PpkNP'):
-            v = float(value)
-            if v >= 1.33:
-                return colors.qcolor('ok')
-            return colors.qcolor('warn' if v >= 1.00 else 'bad')
+            return colors.qcolor(ProcessParameterCalculator.gradeCapability(float(value)))
+        
         if colName == 'SiteDeltaPct':
-            v = float(value)
-            if v <= 10.0:
-                return colors.qcolor('ok')
-            return colors.qcolor('warn' if v <= 25.0 else 'bad')
+            return colors.qcolor(ProcessParameterCalculator.gradeSiteDelta(float(value)))
+        
         return None
 
 
@@ -474,8 +471,13 @@ class YieldParetoTab(QWidget):
         self._updateSiteOptions(allSites)
         self._setControlsEnabled(bool(measurements))
 
-        allVariants = self._collectAllVariants(measurements)
-        self._updateVariantOptions(allVariants)
+        allVariants = collectSortedVariants(measurements)
+        populateVariantCombo(
+            self.variantComboBox,
+            allVariants,
+            singleTooltipPrefix='Single variant in loaded batch',
+            multiTooltip='Filter Yield & Pareto by product variant.',
+        )
 
         if not measurements:
             self.clear()
@@ -501,7 +503,7 @@ class YieldParetoTab(QWidget):
         reqId = self._requestCounter
 
         site = self.siteComboBox.currentText()
-        variant = self._getSelectedVariant()
+        variant = getSelectedVariant(self.variantComboBox)
         limitsMode = self.limitsComboBox.currentText()
 
         self.plotView.showMessage('Calculating Yield & Pareto across all tests...')
@@ -701,7 +703,7 @@ class YieldParetoTab(QWidget):
             self._setKpiValue(
                 'boardYield',
                 f'{result.boardYieldPct:.2f}%',
-                status=self._yieldStatus(result.boardYieldPct),
+                status=ProcessParameterCalculator.gradeYield(result.boardYieldPct),
                 tooltip=f'Passed runs: {result.totalRuns - result.failedRuns:,} / {result.totalRuns:,}',
             )
         else:
@@ -727,7 +729,7 @@ class YieldParetoTab(QWidget):
             self._setKpiValue(
                 'worstYield',
                 f'{result.worstYieldPct:.2f}% ({shortName})',
-                status=self._yieldStatus(result.worstYieldPct),
+                status=ProcessParameterCalculator.gradeYield(result.worstYieldPct),
                 tooltip=f'Test: {result.worstYieldTest}\nYield: {result.worstYieldPct:.2f}%',
             )
         else:
@@ -735,11 +737,10 @@ class YieldParetoTab(QWidget):
 
         if result.worstPpkValue is not None:
             shortName = self._truncateText(result.worstPpkTest, 18)
-            ppkStatus = 'ok' if result.worstPpkValue >= 1.33 else ('warn' if result.worstPpkValue >= 1.0 else 'bad')
             self._setKpiValue(
                 'worstPpk',
                 f'{result.worstPpkValue:.2f} ({shortName})',
-                status=ppkStatus,
+                status=ProcessParameterCalculator.gradeCapability(result.worstPpkValue),
                 tooltip=f'Test: {result.worstPpkTest}\nPpk: {result.worstPpkValue:.3f}',
             )
         else:
@@ -826,32 +827,17 @@ class YieldParetoTab(QWidget):
 
     def _onExportCsvClicked(self):
         exportDf = self.tableModel.getFilteredDataFrame()
-        if exportDf.empty:
-            return
-
         siteTag = re.sub(r'\s+', '_', self.siteComboBox.currentText()).lower()
-        defaultName = f'yield_pareto_{siteTag}.csv'
-        filePath, _ = QFileDialog.getSaveFileName(
+        filePath = exportDataFrameToCsv(
             self,
-            'Export Yield & Pareto summary to CSV',
-            defaultName,
-            'CSV Files (*.csv);;All Files (*)',
+            exportDf,
+            defaultFileName=f'yield_pareto_{siteTag}.csv',
+            dialogTitle='Export Yield & Pareto summary to CSV',
         )
-        if not filePath:
-            return
-
-        if not filePath.lower().endswith('.csv'):
-            filePath += '.csv'
-
-        try:
-            exportDf.to_csv(filePath, index=False, encoding='utf-8-sig')
-        except OSError as exc:
-            QMessageBox.critical(self, 'Export Error', f'Could not save CSV file:\n{exc}')
-            return
-
-        self.statusMessageRequested.emit(
-            f'Exported {len(exportDf):,} tests summary to {os.path.basename(filePath)}'
-        )
+        if filePath:
+            self.statusMessageRequested.emit(
+                f'Exported {len(exportDf):,} tests summary to {os.path.basename(filePath)}'
+            )
 
     def _updateSiteOptions(self, sites: list[str]):
         current = self.siteComboBox.currentText()
@@ -896,14 +882,6 @@ class YieldParetoTab(QWidget):
         self._updateLimitsComboState()
 
     @staticmethod
-    def _yieldStatus(pct: float) -> str:
-        if pct >= 99.5:
-            return 'ok'
-        if pct >= 98.0:
-            return 'warn'
-        return 'bad'
-
-    @staticmethod
     def _truncateText(text: str, maxLen: int) -> str:
         return text if len(text) <= maxLen else f'{text[:maxLen - 1]}…'
 
@@ -933,7 +911,14 @@ class YieldParetoTab(QWidget):
         self.splitLimitsButton.setChecked(False)
         self.splitLimitsButton.blockSignals(False)
 
-        self._updateVariantOptions([])
+        populateVariantCombo(
+            self.variantComboBox,
+            [],
+            singleTooltipPrefix='Single variant in loaded batch',
+            multiTooltip='Filter Yield & Pareto by product variant.',
+            preserveSelection=False,
+        )
+
         self._updateRestoreButton()
 
         for key in self._kpiLabels:
@@ -977,38 +962,6 @@ class YieldParetoTab(QWidget):
             return self._lastResult.testSources[displayTestName]
         return displayTestName, ''
 
-    def _updateVariantOptions(self, variants: list[str]):
-        previousKey = self._getSelectedVariant()
-
-        self.variantComboBox.blockSignals(True)
-        self.variantComboBox.clear()
-
-        if len(variants) == 1:
-            self.variantComboBox.addItem(variants[0], userData='All variants')
-            self.variantComboBox.setCurrentIndex(0)
-            self.variantComboBox.setToolTip(f'Single variant in loaded batch: {variants[0]}')
-        else:
-            self.variantComboBox.addItem('All variants', userData='All variants')
-            for variant in variants:
-                self.variantComboBox.addItem(variant, userData=variant)
-            idx = self.variantComboBox.findData(previousKey)
-            self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
-            self.variantComboBox.setToolTip('Filter Yield & Pareto by product variant.')
-
-        self.variantComboBox.blockSignals(False)
-
-    def _getSelectedVariant(self) -> str:
-        data = self.variantComboBox.currentData()
-        return str(data) if data else (self.variantComboBox.currentText() or 'All variants')
-
-    @staticmethod
-    def _collectAllVariants(measurements: dict[str, pd.DataFrame]) -> list[str]:
-        variants: set[str] = set()
-        for df in measurements.values():
-            if df is not None and not df.empty and 'Variant' in df.columns:
-                variants.update(df['Variant'].dropna().astype(str).unique().tolist())
-        return sorted(variants)
-
     def getSummaryDataFrame(self) -> pd.DataFrame | None:
         return self._lastResult.summaryDf if self._lastResult is not None else None
 
@@ -1022,7 +975,7 @@ class YieldParetoTab(QWidget):
             'chartMode': self.chartModeComboBox.currentText(),
             'topN': None if topNText == 'All' else int(topNText),
             'site': self.siteComboBox.currentText(),
-            'variant': self._getSelectedVariant(),
+            'variant': getSelectedVariant(self.variantComboBox),
             'variantDisplay': self.variantComboBox.currentText(),
             'limitsMode': self.limitsComboBox.currentText(),
             'splitMultiLimits': self.splitLimitsButton.isChecked(),

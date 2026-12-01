@@ -6,18 +6,26 @@ import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidgetItem, QPushButton,
     QSizePolicy, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
 from src.limitSets import splitTestByLimitSets
 from src.measurementEngine import MeasurementEngine
-from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult, naturalSortKey
+from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult
 from src.ui.themeManager import ThemeManager
 from src.ui.widgets.exportActionsBar import ExportActionsBar
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.widgets.statsPanel import StatsGuideDialog
+from src.dataSchemas import collectSortedVariants, naturalSortKey
+from src.processCalculator import ProcessParameterCalculator
+from src.ui.uiHelpers import (
+    CheckableRangeListWidget,
+    exportDataFrameToCsv,
+    getSelectedVariant,
+    populateVariantCombo,
+)
 
 
 class PivotTableModel(QAbstractTableModel):
@@ -170,41 +178,8 @@ class PivotTableModel(QAbstractTableModel):
 
     @classmethod
     def _getCellColor(cls, val: float, metric: str) -> QColor | None:
-        if not np.isfinite(val):
-            return None
-
-        colors = ThemeManager.instance().colors()
-
-        if metric == 'Fails':
-            return colors.qcolor('bad' if val > 0 else 'ok')
-
-        if metric == 'Yield (%)':
-            if val >= 99.5:
-                return colors.qcolor('ok')
-            return colors.qcolor('warn' if val >= 98.0 else 'bad')
-
-        if metric == 'Ppk':
-            if val >= 1.33:
-                return colors.qcolor('ok')
-            return colors.qcolor('warn' if val >= 1.00 else 'bad')
-
-        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
-            absV = abs(val)
-            if absV >= 25.0:
-                return colors.qcolor('bad' if val > 0 else 'blue')
-            if absV >= 10.0:
-                return colors.qcolor('warn')
-            return None
-
-        if metric == 'Dev. vs Group (Z-score)':
-            absV = abs(val)
-            if absV >= 2.0:
-                return colors.qcolor('bad' if val > 0 else 'blue')
-            if absV >= 1.2:
-                return colors.qcolor('warn')
-            return None
-
-        return None
+        grade = ProcessParameterCalculator.gradePivotCell(val, metric)
+        return ThemeManager.instance().colors().qcolor(grade) if grade else None
 
 
 class PivotTab(QWidget):
@@ -317,7 +292,7 @@ class PivotTab(QWidget):
         self.selectionInfoLabel.setStyleSheet('font-size: 11px;')
         self.selectionInfoLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        self.testListWidget = QListWidget()
+        self.testListWidget = CheckableRangeListWidget()
         self.testListWidget.setAlternatingRowColors(True)
 
         pickerLayout.addLayout(patternRow)
@@ -481,7 +456,9 @@ class PivotTab(QWidget):
         self.splitLimitsCheckBox.toggled.connect(self._onSplitLimitsToggled)
         self.checkVisibleButton.clicked.connect(self._onCheckVisible)
         self.uncheckAllButton.clicked.connect(self._onUncheckAll)
+        
         self.testListWidget.itemChanged.connect(self._onTestItemChanged)
+        self.testListWidget.rangeCheckApplied.connect(self._onRangeCheckApplied)
 
         self.viewModeCombo.currentTextChanged.connect(self._onViewOptionsChanged)
         self.metricCombo.currentTextChanged.connect(self._recomputeView)
@@ -519,8 +496,15 @@ class PivotTab(QWidget):
         if not measurements:
             self.clear()
             return
+        
+        variants = collectSortedVariants(measurements)
+        populateVariantCombo(
+            self.variantCombo, 
+            variants, 
+            singleTooltipPrefix='Single variant in loaded batch', 
+            multiTooltip='Filter Pivot matrix and Overlay by product variant.'
+        )
 
-        self._updateVariantOptions(self._collectAllVariants(measurements))
         self._setControlsEnabled(True)
         if isTabActive:
             self.refreshIfNeeded()
@@ -797,7 +781,7 @@ class PivotTab(QWidget):
         self._syncMetricComboForSelection()
         viewMode = self.viewModeCombo.currentText()
         rowMode = 'Variant' if 'Variant' in viewMode else 'Site'
-        variant = self._getSelectedVariant()
+        variant = getSelectedVariant(self.variantCombo)
         metric = self.metricCombo.currentText()
         limitsMode = 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText()
         minSamples = int(self.minSamplesCombo.currentText())
@@ -886,32 +870,17 @@ class PivotTab(QWidget):
 
     def _onExportCsvClicked(self):
         exportDf = self.tableModel.getDataFrame()
-        if exportDf.empty:
-            return
-
         metricSlug = re.sub(r'[^a-zA-Z0-9]+', '_', self.metricCombo.currentText()).strip('_').lower()
-        defaultName = f'pivot_{metricSlug}.csv'
-        filePath, _ = QFileDialog.getSaveFileName(
+        filePath = exportDataFrameToCsv(
             self,
-            'Export Pivot table to CSV',
-            defaultName,
-            'CSV Files (*.csv);;All Files (*)',
+            exportDf,
+            defaultFileName=f'pivot_{metricSlug}.csv',
+            dialogTitle='Export Pivot table to CSV',
         )
-        if not filePath:
-            return
-
-        if not filePath.lower().endswith('.csv'):
-            filePath += '.csv'
-
-        try:
-            exportDf.to_csv(filePath, index=False, encoding='utf-8-sig')
-        except OSError as exc:
-            QMessageBox.critical(self, 'Export Error', f'Could not save CSV file:\n{exc}')
-            return
-
-        self.statusMessageRequested.emit(
-            f'Exported Pivot matrix ({len(exportDf)} rows) to {os.path.basename(filePath)}'
-        )
+        if filePath:
+            self.statusMessageRequested.emit(
+                f'Exported Pivot matrix ({len(exportDf)} rows) to {os.path.basename(filePath)}'
+            )
 
     def _setControlsEnabled(self, enabled: bool):
         widgetList = [
@@ -960,7 +929,11 @@ class PivotTab(QWidget):
         self.testListWidget.clear()
         self.testListWidget.blockSignals(False)
 
-        self._updateVariantOptions([])
+        populateVariantCombo(
+            self.variantCombo, 
+            [], singleTooltipPrefix='Single variant in loaded batch', 
+            multiTooltip='Filter Pivot matrix and Overlay by product variant.'
+        )
         self.tableModel.clear()
         self.selectionInfoLabel.setText('Selected: 0 / 0')
         self.tableInfoLabel.setText('No data loaded')
@@ -973,38 +946,7 @@ class PivotTab(QWidget):
         except (TypeError, RuntimeError):
             pass
         self.plotView.cleanup()
-
-    def _updateVariantOptions(self, variants: list[str]):
-        previousKey = self._getSelectedVariant()
-
-        self.variantCombo.blockSignals(True)
-        self.variantCombo.clear()
-
-        if len(variants) == 1:
-            self.variantCombo.addItem(variants[0], userData='All variants')
-            self.variantCombo.setCurrentIndex(0)
-            self.variantCombo.setToolTip(f'Single variant in loaded batch: {variants[0]}')
-        else:
-            self.variantCombo.addItem('All variants', userData='All variants')
-            for variant in variants:
-                self.variantCombo.addItem(variant, userData=variant)
-            idx = self.variantCombo.findData(previousKey)
-            self.variantCombo.setCurrentIndex(idx if idx >= 0 else 0)
-
-        self.variantCombo.blockSignals(False)
-
-    def _getSelectedVariant(self) -> str:
-        data = self.variantCombo.currentData()
-        return str(data) if data else (self.variantCombo.currentText() or 'All variants')
-
-    @staticmethod
-    def _collectAllVariants(measurements: dict[str, pd.DataFrame]) -> list[str]:
-        variants: set[str] = set()
-        for df in measurements.values():
-            if df is not None and not df.empty and 'Variant' in df.columns:
-                variants.update(df['Variant'].dropna().astype(str).unique().tolist())
-        return sorted(variants, key=naturalSortKey)
-
+        
     def getReportContext(self) -> dict | None:
         selectedTests = self._getOrderedSelectedTests()
         if not self._rawMeasurements or not selectedTests:
@@ -1021,10 +963,26 @@ class PivotTab(QWidget):
             'metric': self.metricCombo.currentText(),
             'overlayColorBy': self.colorByCombo.currentText(),
             'rowMode': 'Variant' if 'Variant' in viewMode else 'Site',
-            'variant': self._getSelectedVariant(),
+            'variant': getSelectedVariant(self.variantCombo),
             'variantDisplay': self.variantCombo.currentText(),
             'limitsMode': 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText(),
             'minSamples': int(self.minSamplesCombo.currentText()),
             'splitMultiLimits': self.splitLimitsCheckBox.isChecked(),
             'isCxCy': self._selectionIsAllCxCy(),
         }
+
+    def _onRangeCheckApplied(self):
+        for i in range(self.testListWidget.count()):
+            item = self.testListWidget.item(i)
+            name = item.data(Qt.ItemDataRole.UserRole)
+            if not name:
+                continue
+            if item.checkState() == Qt.CheckState.Checked:
+                self._checkedTests.add(name)
+            else:
+                self._checkedTests.discard(name)
+
+        self._updateSelectionLabel()
+        self._syncMetricComboForSelection()
+        self._updateOptionStates()
+        self._recomputeTimer.start()

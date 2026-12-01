@@ -5,8 +5,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.limitSets import LimitSetOption
@@ -16,6 +16,7 @@ from src.ui.widgets.exportActionsBar import ExportActionsBar
 from src.ui.widgets.pivotTab import PivotTab
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.widgets.yieldParetoTab import YieldParetoTab
+from src.ui.uiHelpers import exportDataFrameToCsv, getSelectedVariant, populateVariantCombo
 
 
 class WorkspacePanel(QWidget):
@@ -346,28 +347,14 @@ class WorkspacePanel(QWidget):
             self._flushPendingRawData()
 
         exportDf = self.tableModel.getFilteredDataFrame()
-        if exportDf.empty:
-            return
-
         safeName = re.sub(r'[\\/:*?"<>|\s]+', '_', self._currentRawTestName).strip('_') or 'raw_data'
-        defaultFileName = f'{safeName}.csv'
-
-        filePath, _ = QFileDialog.getSaveFileName(
+        filePath = exportDataFrameToCsv(
             self,
-            'Export filtered rows to CSV',
-            defaultFileName,
-            'CSV Files (*.csv);;All Files (*)',
+            exportDf,
+            defaultFileName=f'{safeName}.csv',
+            dialogTitle='Export filtered rows to CSV',
         )
         if not filePath:
-            return
-
-        if not filePath.lower().endswith('.csv'):
-            filePath += '.csv'
-
-        try:
-            exportDf.to_csv(filePath, index=False, encoding='utf-8-sig')
-        except OSError as exc:
-            QMessageBox.critical(self, 'Export Error', f'Could not save CSV file:\n{exc}')
             return
 
         origText = self.exportCsvButton.text()
@@ -642,35 +629,15 @@ class WorkspacePanel(QWidget):
         return str(data) if data else (self.limitsComboBox.currentText() or 'All')
 
     def updateVariants(self, variants: list[str]):
-        previousKey = self.getSelectedVariant()
-        uniqueVariants = sorted(variants)
-
-        self.variantComboBox.blockSignals(True)
-        self.variantComboBox.clear()
-
-        if len(uniqueVariants) == 1:
-            soleVariant = uniqueVariants[0]
-            self.variantComboBox.addItem(soleVariant, userData='All variants')
-            self.variantComboBox.setCurrentIndex(0)
-            self.variantComboBox.setToolTip(f'Single variant in this test: {soleVariant}')
-        else:
-            self.variantComboBox.addItem('All variants', userData='All variants')
-            for variant in uniqueVariants:
-                self.variantComboBox.addItem(variant, userData=variant)
-            idx = self.variantComboBox.findData(previousKey)
-            self.variantComboBox.setCurrentIndex(idx if idx >= 0 else 0)
-            if len(uniqueVariants) > 1:
-                self.variantComboBox.setToolTip(
-                    f'{len(uniqueVariants)} variants detected — pick one to isolate.'
-                )
-            else:
-                self.variantComboBox.setToolTip('Filter by product variant.')
-
-        self.variantComboBox.blockSignals(False)
+        populateVariantCombo(
+            self.variantComboBox,
+            variants,
+            singleTooltipPrefix='Single variant in this test',
+            multiTooltip='Filter by product variant.',
+        )
 
     def getSelectedVariant(self) -> str:
-        data = self.variantComboBox.currentData()
-        return str(data) if data else (self.variantComboBox.currentText() or 'All variants')
+        return getSelectedVariant(self.variantComboBox)
 
     def resetVariantToAll(self):
         self.variantComboBox.blockSignals(True)

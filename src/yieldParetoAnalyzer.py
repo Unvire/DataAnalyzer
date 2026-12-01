@@ -9,6 +9,12 @@ import plotly.graph_objects as go
 from src.processCalculator import ProcessParameterCalculator
 from src.limitSets import splitTestByLimitSets
 
+from src.plotStyle import (
+    BAD_COLOR, BG_COLOR, GRID_COLOR, MUTED_TEXT_COLOR, OK_COLOR,
+    PLOT_BG_COLOR, TEXT_COLOR, WARN_COLOR,
+    createEmptyFigure, makeUniqueShortLabels,
+)
+
 
 SUMMARY_COLUMNS = [
     'TestName',
@@ -49,19 +55,19 @@ class BatchSummaryResult:
 
 
 class YieldParetoAnalyzer:
-    BG_COLOR = '#1e1f22'
-    PLOT_BG_COLOR = '#26282e'
-    GRID_COLOR = '#35373c'
-    TEXT_COLOR = '#dfe1e5'
-    MUTED_TEXT_COLOR = '#9da0a8'
+    BG_COLOR = BG_COLOR
+    PLOT_BG_COLOR = PLOT_BG_COLOR
+    GRID_COLOR = GRID_COLOR
+    TEXT_COLOR = TEXT_COLOR
+    MUTED_TEXT_COLOR = MUTED_TEXT_COLOR
 
     FAIL_LOW_COLOR = '#4c8dff'
     FAIL_HIGH_COLOR = '#ef5350'
     FAIL_CXCY_COLOR = '#ab47bc'
     CUMULATIVE_COLOR = '#ffd600'
-    OK_COLOR = '#66bb6a'
-    WARN_COLOR = '#ffa726'
-    BAD_COLOR = '#ef5350'
+    OK_COLOR = OK_COLOR
+    WARN_COLOR = WARN_COLOR
+    BAD_COLOR = BAD_COLOR
 
     def __init__(self, calculator: ProcessParameterCalculator | None = None, maxWorkers: int | None = None):
         self._calculator = calculator or ProcessParameterCalculator()
@@ -556,36 +562,10 @@ class YieldParetoAnalyzer:
 
         fig.update_layout(**layoutKwargs)
 
-    def _createEmptyFigure(self, message:str) -> go.Figure:
-        fig = go.Figure()
-        fig.update_layout(
-            paper_bgcolor=self.BG_COLOR,
-            plot_bgcolor=self.BG_COLOR,
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            annotations=[
-                dict(
-                    text=message.replace('\n', '<br>'),
-                    xref='paper',
-                    yref='paper',
-                    x=0.5,
-                    y=0.5,
-                    showarrow=False,
-                    font=dict(size=14, color=self.MUTED_TEXT_COLOR),
-                )
-            ],
-        )
-        return fig
+    @staticmethod
+    def _createEmptyFigure(message: str) -> go.Figure:
+        return createEmptyFigure(message)
 
     @staticmethod
-    def _makeUniqueShortLabels(names:list[str], maxLen:int=28) -> list[str]:
-        counts: dict[str, int] = {}
-        labels: list[str] = []
-        for name in names:
-            short = name if len(name) <= maxLen else f'{name[:maxLen - 1]}…'
-            counts[short] = counts.get(short, 0) + 1
-            if counts[short] > 1:
-                labels.append(f'{short} ({counts[short]})')
-            else:
-                labels.append(short)
-        return labels
+    def _makeUniqueShortLabels(names: list[str], maxLen: int = 28) -> list[str]:
+        return makeUniqueShortLabels(names, maxLen=maxLen, keepTail=False)
