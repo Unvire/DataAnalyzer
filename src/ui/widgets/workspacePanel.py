@@ -20,7 +20,6 @@ from src.ui.widgets.yieldParetoTab import YieldParetoTab
 
 class WorkspacePanel(QWidget):
     plotOptionsChanged = Signal()
-    openPlotWindowRequested = Signal()
     statusMessageRequested = Signal(str)
     jumpToTestRequested = Signal(str, str)
     generatePlotReportRequested = Signal()
@@ -485,9 +484,6 @@ class WorkspacePanel(QWidget):
     def setFigure(self, fig: go.Figure):
         self.plotView.setFigure(fig)
 
-    def showPlotMessage(self, message: str):
-        self.plotView.showMessage(message)
-
     def updateSites(self, sites: list[str]):
         current = self.siteComboBox.currentText()
         self.siteComboBox.blockSignals(True)
@@ -594,6 +590,7 @@ class WorkspacePanel(QWidget):
             ThemeManager.instance().themeChanged.disconnect(self._onThemeChanged)
         except (TypeError, RuntimeError):
             pass
+
         self.plotView.cleanup()
         self.yieldParetoTab.cleanup()
         self.pivotTab.cleanup()

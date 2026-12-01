@@ -572,26 +572,6 @@ class ProcessParameterCalculator:
         return float(min(candidates))
 
     @staticmethod
-    def _populateSiteDelta(metrics:ProcessMetrics, validDf:pd.DataFrame, tolSpan:float|None):
-        if 'Site' not in validDf.columns:
-            return
-
-        siteMeans = validDf.groupby(validDf['Site'].astype(str))['Value'].mean().dropna()
-        if len(siteMeans) < 2:
-            return
-
-        minSite = str(siteMeans.idxmin())
-        maxSite = str(siteMeans.idxmax())
-        deltaAbs = float(siteMeans.loc[maxSite] - siteMeans.loc[minSite])
-
-        metrics.siteDeltaAbs = deltaAbs
-        metrics.siteDeltaMinSite = minSite
-        metrics.siteDeltaMaxSite = maxSite
-
-        if tolSpan is not None and tolSpan > 0.0:
-            metrics.siteDeltaPct = (deltaAbs / tolSpan) * 100.0
-
-    @staticmethod
     def _computeSkewness(values:np.ndarray, meanVal:float, sigmaOverall:float|None) -> float|None:
         n = len(values)
         if n < 3 or sigmaOverall is None or sigmaOverall <= 0.0:

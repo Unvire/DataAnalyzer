@@ -45,7 +45,6 @@ class BatchSummaryResult:
     worstPpkTest: str = ''
     worstPpkValue: float | None = None
     failedRunsByTest: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
-    failedRunsByTest: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
     testSources: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 

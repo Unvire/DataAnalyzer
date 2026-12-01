@@ -3,8 +3,6 @@ import pytest
 
 from src.siFormatter import (
     calculateLinthresh,
-    formatAxisTitle,
-    formatSiValue,
     generateSymlogTicks,
     getSiScale,
     isSentinelLimit,

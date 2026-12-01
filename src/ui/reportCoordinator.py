@@ -72,6 +72,7 @@ class ReportCoordinator(QObject):
                 measurements=measurements,
                 includePdfHtml=needPdf,
                 progressCallback=progressCallback,
+                cancelCheck=cancelCheck,
             )
 
         self._startPipeline(_build, htmlPath, pdfPath, openAfter)
@@ -186,11 +187,13 @@ class ReportCoordinator(QObject):
         self.statusMessage.emit('Report generation cancelled.')
 
     def _onBuildProgress(self, pct: int, message: str):
-        if self._progressDialog is None:
+        dialog = self._progressDialog
+        if dialog is None:
             return
+        
         scaled = int(pct * 0.6) if self._pendingPdfPath else pct
-        self._progressDialog.setValue(min(99, scaled))
-        self._progressDialog.setLabelText(message)
+        dialog.setLabelText(message)
+        dialog.setValue(min(99, scaled))
 
     def _onBuildFinished(self):
         if self._worker is None or self._worker.isCancelled():
@@ -207,10 +210,12 @@ class ReportCoordinator(QObject):
                 self._closeProgress()
                 QMessageBox.critical(self._parentWidget, 'PDF Error', 'Missing print-ready HTML payload.')
                 return
-            if self._progressDialog is not None:
-                self._progressDialog.setCancelButton(None)
-                self._progressDialog.setValue(65)
-                self._progressDialog.setLabelText('Rendering charts for PDF export...')
+            
+            dialog = self._progressDialog
+            if dialog is not None:
+                dialog.setCancelButton(None)
+                dialog.setLabelText('Rendering charts for PDF export...')
+                dialog.setValue(65)
             self._pdfExporter.exportHtmlToPdf(report.htmlForPdf, self._pendingPdfPath)
             return
 
@@ -221,17 +226,19 @@ class ReportCoordinator(QObject):
             openPath=self._pendingHtmlPath,
         )
 
-    def _onBuildError(self, errorMsg:str):
+    def _onBuildError(self, errorMsg: str):
         self._closeProgress()
         self.statusMessage.emit('Report generation failed')
         QMessageBox.critical(self._parentWidget, 'Report Error', f'Could not build report:\n{errorMsg}')
 
-    def _onPdfProgress(self, pct:int, message:str):
-        if self._progressDialog is None:
+    def _onPdfProgress(self, pct: int, message: str):
+        dialog = self._progressDialog
+        if dialog is None:
             return
+        
         scaled = 60 + int(pct * 0.4)
-        self._progressDialog.setValue(min(99, scaled))
-        self._progressDialog.setLabelText(message)
+        dialog.setLabelText(message)
+        dialog.setValue(min(99, scaled))
 
     def _onPdfFinished(self, success:bool, detail:str):
         self._closeProgress()

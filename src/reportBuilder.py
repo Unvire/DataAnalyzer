@@ -1166,16 +1166,30 @@ class ReportBuilder:
             cid = f'pivot_hm_{idx}'
             hmHeight = max(320, min(620, 180 + len(res.rowLabels) * 34))
 
-            interactiveSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=False, height=hmHeight)
+            interSpec = prepareFigureForReport(
+                fig,
+                maxPointsPerTrace=0,
+                stripHoverData=False,
+                height=hmHeight,
+                expectedWidth=996,
+            )
+            actualHmHeight = int(interSpec['layout'].get('height', hmHeight))
+            interactiveSpecs[cid] = interSpec
             if includePdfHtml:
-                pdfSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=True, height=hmHeight)
+                pdfSpecs[cid] = prepareFigureForReport(
+                    fig,
+                    maxPointsPerTrace=0,
+                    stripHoverData=True,
+                    height=hmHeight,
+                    expectedWidth=996,
+                )
 
             tableHtml = self._renderPivotTable(res) if config.includeTables else ''
             sections.append(
                 f'<section class="report-section">'
                 f'<h2>Heatmap ({_esc(config.rowMode)} × Test) — {_esc(metric)}</h2>'
                 f'<div class="chart-box">'
-                f'<div id="{cid}" class="plotly-slot" style="height:{hmHeight}px;">'
+                f'<div id="{cid}" class="plotly-slot" data-pdf-width="996" style="height:{actualHmHeight}px;">'
                 f'<div class="chart-placeholder">Rendering heatmap...</div>'
                 f'</div></div>'
                 f'{tableHtml}'
@@ -1198,24 +1212,28 @@ class ReportBuilder:
                 variant=config.variant,
             )
             cid = 'pivot_overlay'
-            interactiveSpecs[cid] = prepareFigureForReport(
+            interOverlay = prepareFigureForReport(
                 overlayFig,
                 maxPointsPerTrace=1500,
                 stripHoverData=False,
                 height=420,
+                expectedWidth=996,
             )
+            actualOverlayHeight = int(interOverlay['layout'].get('height', 420))
+            interactiveSpecs[cid] = interOverlay
             if includePdfHtml:
                 pdfSpecs[cid] = prepareFigureForReport(
                     overlayFig,
                     maxPointsPerTrace=1500,
                     stripHoverData=True,
                     height=420,
+                    expectedWidth=996,
                 )
             sections.append(
                 f'<section class="report-section">'
                 f'<h2>Overlay Comparison ({len(validTests)} tests)</h2>'
                 f'<div class="chart-box">'
-                f'<div id="{cid}" class="plotly-slot" style="height:420px;">'
+                f'<div id="{cid}" class="plotly-slot" data-pdf-width="996" style="height:{actualOverlayHeight}px;">'
                 f'<div class="chart-placeholder">Rendering overlay...</div>'
                 f'</div></div>'
                 f'</section>'

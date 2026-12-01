@@ -15,7 +15,6 @@ class ExportActionsBar(QFrame):
         parent=None,
     ):
         super().__init__(parent)
-        self._showCsv = showCsv
         self._copyBaseText = 'Copy plot'
 
         self.setObjectName('exportActionsBar')

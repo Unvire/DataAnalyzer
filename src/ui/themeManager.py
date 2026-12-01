@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QApplication
 
 from src.reportTheme import (
     LIGHT_GRID,
-    LIGHT_MUTED,
     LIGHT_PALETTE_MAP,
     LIGHT_PAPER_BG,
     LIGHT_PLOT_BG,

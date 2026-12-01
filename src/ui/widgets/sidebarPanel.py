@@ -14,7 +14,6 @@ class SidebarPanel(QWidget):
     openFolderRequested = Signal()
     clearRequested = Signal()
     testSelected = Signal(str)
-    generateReportRequested = Signal()
     searchSubfoldersChanged = Signal(bool)
 
     PLACEHOLDER_PROCESSOR = 'Select log type...'

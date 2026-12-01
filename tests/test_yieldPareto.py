@@ -1,4 +1,3 @@
-import numpy as np
 import pandas as pd
 import pytest
 from PySide6.QtCore import Qt
