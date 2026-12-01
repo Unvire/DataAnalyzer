@@ -97,7 +97,7 @@ class FolderBrowserDialog(QDialog):
         self.filterExtensionsCheckBox.setEnabled(bool(self._extensions))
 
         self.fileStatsLabel = QLabel('')
-        self.fileStatsLabel.setStyleSheet('color: #9da0a8;')
+        self.fileStatsLabel.setProperty('muted', True)
 
         filterRow.addWidget(self.filterExtensionsCheckBox)
         filterRow.addStretch(1)
@@ -141,7 +141,7 @@ class FolderBrowserDialog(QDialog):
         bottomRow.setSpacing(8)
 
         self.selectedPathLabel = QLabel('')
-        self.selectedPathLabel.setStyleSheet('color: #bcbec4;')
+        self.selectedPathLabel.setProperty('muted', True)
         self.selectedPathLabel.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.cancelButton = QPushButton('Cancel')

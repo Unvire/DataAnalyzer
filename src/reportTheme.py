@@ -24,6 +24,7 @@ LIGHT_PALETTE_MAP = {
     '#ef5350': '#dc2626',
     '#ffa726': '#d97706',
     '#ffd600': '#eab308',
+    '#ffe600': '#eab308',
     '#ffffff': '#111827',
     '#fff': '#111827',
     'white': '#111827',
@@ -442,7 +443,7 @@ def prepareFigureForReport(
             marker = trace.get('marker')
             if isinstance(marker, dict) and 'color' in marker:
                 origColor = marker['color']
-                if isinstance(origColor, str) and origColor.strip().lower() == '#ffd600':
+                if isinstance(origColor, str) and origColor.strip().lower() in ('#ffd600', '#ffe600'):
                     marker['color'] = '#f59e0b'
                     marker['line'] = dict(color='#111827', width=1.1)
                 else:

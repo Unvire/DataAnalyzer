@@ -143,6 +143,7 @@ class MeasurementEngine:
                     while True:
                         if cancelCheck and cancelCheck():
                             pool.terminate()
+                            pool.join()
                             raise InterruptedError('Log loading aborted by user.')
                         try:
                             chunkResults = asyncRes.get(timeout=0.15)
@@ -225,21 +226,6 @@ class MeasurementEngine:
             targetRows.setdefault(testName, []).extend(rows)
 
         return targetSequence
-
-    def _mergeFileResult(
-        self,
-        rowsByTest: dict[str, list[dict[str, Any]]],
-        cxcySet: set[str],
-        fileOrder: list[str],
-    ):
-        self._masterSequence = self._mergeInto(
-            rowsByTest,
-            cxcySet,
-            fileOrder,
-            self._rawRowsByTest,
-            self._cxcyTests,
-            self._masterSequence,
-        )
 
     @staticmethod
     def _buildDataFramesFromRaw(

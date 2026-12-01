@@ -564,7 +564,7 @@ def _applyLightThemeToFigDict(rawFigDict: dict[str, Any]) -> dict[str, Any]:
             if isinstance(t.get('marker'), dict):
                 m = dict(t['marker'])
                 mColor = m.get('color')
-                if isinstance(mColor, str) and mColor.strip().lower() == '#ffd600':
+                if isinstance(mColor, str) and mColor.strip().lower() in ('#ffd600', '#ffe600'):
                     m['color'] = '#f59e0b'
                     m['line'] = {'color': '#111827', 'width': 1.1}
                 elif mColor is not None:

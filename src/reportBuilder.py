@@ -97,7 +97,6 @@ class YieldReportConfig:
     tableScope: str = 'visible'  # 'visible' | 'failing' | 'all' | 'none'
     site: str = 'All sites'
     variant: str = 'All variants'
-    availableVariants: list[str] = field(default_factory=list)
     limitsMode: str = 'All'
     splitMultiLimits: bool = False
     excludedTests: list[str] = field(default_factory=list)
@@ -789,9 +788,19 @@ class ReportBuilder:
     # ------------------------------------------------------------------
     # 2. Yield & Pareto Report
     # ------------------------------------------------------------------
-    def buildYieldReport(self, result:BatchSummaryResult, visibleSummaryDf:pd.DataFrame, config:YieldReportConfig,
-            measurements:dict[str, pd.DataFrame]|None=None, includePdfHtml: bool=False, pdfPlotlySrc:str='plotly.min.js',
-            progressCallback:Callable[[int, str], None]|None=None) -> BuiltReport:
+    def buildYieldReport(
+        self,
+        result: BatchSummaryResult,
+        visibleSummaryDf: pd.DataFrame,
+        config: YieldReportConfig,
+        measurements: dict[str, pd.DataFrame] | None = None,
+        includePdfHtml: bool = False,
+        pdfPlotlySrc: str = 'plotly.min.js',
+        progressCallback: Callable[[int, str], None] | None = None,
+        cancelCheck: Callable[[], bool] | None = None,
+    ) -> BuiltReport:
+        if cancelCheck and cancelCheck():
+            raise InterruptedError('Report generation cancelled.')
 
         if progressCallback:
             progressCallback(10, 'Generating Yield & Pareto charts...')
@@ -804,18 +813,35 @@ class ReportBuilder:
         chartBlocks: list[str] = []
 
         for idx, metricMode in enumerate(chartModes):
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Report generation cancelled.')
+
             fig = analyzer.createParetoFigure(result.summaryDf, metric=metricMode, topN=config.topN)
             cid = f'yield_chart_{idx}'
-            interactiveSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=False, height=390)
+            interSpec = prepareFigureForReport(
+                fig,
+                maxPointsPerTrace=0,
+                stripHoverData=False,
+                height=390,
+                expectedWidth=996,
+            )
+            actualHeight = int(interSpec['layout'].get('height', 390))
+            interactiveSpecs[cid] = interSpec
 
             if includePdfHtml:
-                pdfSpecs[cid] = prepareFigureForReport(fig, maxPointsPerTrace=0, stripHoverData=True, height=390)
+                pdfSpecs[cid] = prepareFigureForReport(
+                    fig,
+                    maxPointsPerTrace=0,
+                    stripHoverData=True,
+                    height=390,
+                    expectedWidth=996,
+                )
 
             chartBlocks.append(
                 f'<section class="report-section">'
                 f'<h2>{_esc(metricMode)}</h2>'
                 f'<div class="chart-box">'
-                f'<div id="{cid}" class="plotly-slot" style="height:390px;">'
+                f'<div id="{cid}" class="plotly-slot" data-pdf-width="996" style="height:{actualHeight}px;">'
                 f'<div class="chart-placeholder">Rendering chart...</div>'
                 f'</div></div>'
                 f'</section>'
@@ -824,11 +850,7 @@ class ReportBuilder:
                 pct = 15 + int(((idx + 1) / max(1, len(chartModes))) * 50)
                 progressCallback(pct, f'Prepared chart: {metricMode}')
 
-        detectedVariants = (
-            _collectVariants(measurements)
-            if measurements
-            else list(config.availableVariants)
-        )
+        detectedVariants = _collectVariants(measurements) if measurements else []
         variantDisplay = _formatVariantDisplay(config.variant, detectedVariants)
 
         variantSummaryHtml = ''
@@ -836,7 +858,15 @@ class ReportBuilder:
             if progressCallback:
                 progressCallback(72, 'Computing per-variant Board Yield breakdown...')
 
-            variantSummaryHtml = self._renderYieldByVariantSection(measurements=measurements, variants=detectedVariants, config=config)
+            variantSummaryHtml = self._renderYieldByVariantSection(
+                measurements=measurements,
+                variants=detectedVariants,
+                config=config,
+                cancelCheck=cancelCheck,
+            )
+
+        if cancelCheck and cancelCheck():
+            raise InterruptedError('Report generation cancelled.')
 
         metaItems = [
             ('Site', config.site),
@@ -911,15 +941,29 @@ class ReportBuilder:
             sectionCount=len(chartBlocks) + (1 if tableHtml else 0) + (1 if variantSummaryHtml else 0),
         )
 
-    def _renderYieldByVariantSection(self, measurements:dict[str, pd.DataFrame], variants:list[str], config:YieldReportConfig) -> str:
+    def _renderYieldByVariantSection(
+        self,
+        measurements: dict[str, pd.DataFrame],
+        variants: list[str],
+        config: YieldReportConfig,
+        cancelCheck: Callable[[], bool] | None = None,
+    ) -> str:
         excludedSet = set(config.excludedTests)
         analyzer = YieldParetoAnalyzer(maxWorkers=self._maxWorkers)
         rowsHtml: list[str] = []
 
         for varName in variants:
-            rawRes = analyzer.analyze(measurements=measurements, site=config.site, limitsMode=config.limitsMode, splitMultiLimits=config.splitMultiLimits,
-                variant=varName)
-            
+            if cancelCheck and cancelCheck():
+                raise InterruptedError('Report generation cancelled.')
+
+            rawRes = analyzer.analyze(
+                measurements=measurements,
+                site=config.site,
+                limitsMode=config.limitsMode,
+                splitMultiLimits=config.splitMultiLimits,
+                variant=varName,
+            )
+
             varRes = YieldParetoAnalyzer.applyExclusions(rawRes, excludedSet)
             if varRes.totalRuns == 0 and varRes.totalMeasurements == 0:
                 continue

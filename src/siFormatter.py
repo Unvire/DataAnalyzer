@@ -112,7 +112,11 @@ def shouldAutoLogScale(values:np.ndarray|Sequence[float], lsl:float|None=None, u
         return True
 
     if lsl is not None and usl is not None:
-        if lsl > 0 and usl > 0 and (usl / lsl) >= ratioThreshold:
+        if (
+            math.isfinite(lsl) and math.isfinite(usl)
+            and abs(lsl) < 1e12 and abs(usl) < 1e12
+            and lsl > 0 and usl > 0 and (usl / lsl) >= ratioThreshold
+        ):
             return True
 
     return False
