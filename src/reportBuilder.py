@@ -22,7 +22,7 @@ from src.measurementEngine import MeasurementEngine
 from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult, naturalSortKey
 from src.plotGenerator import PlotlyChartGenerator
 from src.processCalculator import ProcessParameterCalculator
-from src.reportTheme import prepareFigureForReport
+from src.reportTheme import prepareFigureForReport, syncFigureHeight
 from src.siFormatter import formatSiValue, getSiScale, shouldAutoLogScale
 from src.yieldParetoAnalyzer import BatchSummaryResult, YieldParetoAnalyzer
 
@@ -469,15 +469,39 @@ class ReportBuilder:
                     uslScaled = metrics.usl * scaleFactor
 
         chartList = ['CxCy'] if isCxCy else (config.chartTypes or ['Sequence'])
+        nCharts = len(chartList)
+
+        # Layout strategy:
+        #   1 chart  -> single full-width chart
+        #   2 charts -> 2 side-by-side charts with equalized height
+        #   3 charts -> Bento 1+2 (Sequence full-width on top, Capability + Boxplot side-by-side below)
+        #               sized cleanly to fit on ONE A4 Landscape PDF page without slicing
+        if nCharts == 3:
+            gridClass = 'charts-grid three-bento'
+            slotConfigs = [
+                (996, 232, True),   # top full-width (Sequence)
+                (486, 245, False),  # bottom-left (Capability)
+                (486, 245, False),  # bottom-right (Boxplot)
+            ]
+            syncPairs = [(1, 2)]
+        elif nCharts == 2:
+            gridClass = 'charts-grid two-col'
+            slotConfigs = [
+                (486, 310, False),
+                (486, 310, False),
+            ]
+            syncPairs = [(0, 1)]
+        else:
+            gridClass = 'charts-grid one-col'
+            slotConfigs = [(996, 360, False)]
+            syncPairs = []
+
         interCharts: list[tuple[str, dict[str, Any]]] = []
         pdfCharts: list[tuple[str, dict[str, Any]]] = []
-        plotDivs: list[str] = []
-
-        twoCols = len(chartList) == 2
-        chartHeight = 330 if twoCols else 360
-        expectedWidth = 488 if twoCols else 992
+        slotMeta: list[tuple[str, int, bool]] = []  # (chartId, pdfWidth, spanFull)
 
         for cIdx, chartType in enumerate(chartList):
+            expectedWidth, baseHeight, spanFull = slotConfigs[cIdx]
             fig = plotGen.createPlot(
                 df=evalDf,
                 testName=displayTitle,
@@ -493,12 +517,11 @@ class ReportBuilder:
                 fig,
                 maxPointsPerTrace=config.maxPointsPerTrace,
                 stripHoverData=False,
-                height=chartHeight,
+                height=baseHeight,
                 expectedWidth=expectedWidth,
                 lslScaled=lslScaled if chartType == 'Sequence' else None,
                 uslScaled=uslScaled if chartType == 'Sequence' else None,
             )
-            actualHeight = int(interSpec['layout'].get('height', chartHeight))
             interCharts.append((chartId, interSpec))
 
             if buildPdfSpecs:
@@ -506,32 +529,52 @@ class ReportBuilder:
                     fig,
                     maxPointsPerTrace=config.maxPointsPerTrace,
                     stripHoverData=True,
-                    height=chartHeight,
+                    height=baseHeight,
                     expectedWidth=expectedWidth,
                     lslScaled=lslScaled if chartType == 'Sequence' else None,
                     uslScaled=uslScaled if chartType == 'Sequence' else None,
                 )
                 pdfCharts.append((chartId, pdfSpec))
 
+            slotMeta.append((chartId, expectedWidth, spanFull))
+
+        # Equalize heights for side-by-side chart pairs so boxes align flush with zero bottom void
+        for idxA, idxB in syncPairs:
+            hA = int(interCharts[idxA][1]['layout'].get('height', 300))
+            hB = int(interCharts[idxB][1]['layout'].get('height', 300))
+            targetH = max(hA, hB)
+            syncFigureHeight(interCharts[idxA][1], targetH)
+            syncFigureHeight(interCharts[idxB][1], targetH)
+            if buildPdfSpecs:
+                syncFigureHeight(pdfCharts[idxA][1], targetH)
+                syncFigureHeight(pdfCharts[idxB][1], targetH)
+
+        plotDivs: list[str] = []
+        for idx, (chartId, pdfWidth, spanFull) in enumerate(slotMeta):
+            actualHeight = int(interCharts[idx][1]['layout'].get('height', 300))
+            boxCls = 'chart-box span-2' if spanFull else 'chart-box'
             plotDivs.append(
-                f'<div class="chart-box">'
-                f'<div id="{chartId}" class="plotly-slot" style="height:{actualHeight}px;">'
+                f'<div class="{boxCls}">'
+                f'<div id="{chartId}" class="plotly-slot" '
+                f'data-pdf-width="{pdfWidth}" style="height:{actualHeight}px;">'
                 f'<div class="chart-placeholder">Rendering chart...</div>'
                 f'</div></div>'
             )
 
-        gridClass = 'charts-grid two-col' if twoCols else 'charts-grid one-col'
         chartsHtml = f'<div class="{gridClass}">{"".join(plotDivs)}</div>'
 
         snTableHtml = ''
         if config.includeSnTable and config.snQuery:
-            snTableHtml = self._renderSnMeasurementsTable(
-                evalDf,
-                isCxCy=isCxCy,
-                limitsMode=effectiveLimitsMode,
-                calculator=calculator,
-                maxRows=config.maxSnTableRows,
-            )
+            snMask = PlotlyChartGenerator.getSerialMatchMask(evalDf, config.snQuery)
+            snDf = evalDf[snMask]
+            if not snDf.empty:
+                snTableHtml = self._renderSnMeasurementsTable(
+                    snDf,
+                    isCxCy=isCxCy,
+                    limitsMode=effectiveLimitsMode,
+                    calculator=calculator,
+                    maxRows=config.maxSnTableRows,
+                )
 
         badges: list[str] = [f'<span class="badge">n = {len(evalDf):,}</span>']
         if len(cardVariants) == 1:
@@ -545,8 +588,10 @@ class ReportBuilder:
         if snNote:
             badges.append(f'<span class="badge badge-amber">{_esc(snNote)}</span>')
 
+        # Allow card to flow cleanly across pages when long tables are attached (individual charts still never split)
+        cardCls = 'test-card allow-break' if (snTableHtml or variantBreakdownHtml) else 'test-card'
         cardHtml = (
-            f'<section id="test-{testIndex}" class="test-card">'
+            f'<section id="test-{testIndex}" class="{cardCls}">'
             f'<div class="card-header">'
             f'<h2>{testIndex + 1}. {_esc(displayTitle)}</h2>'
             f'<div class="badge-row">{"".join(badges)}</div>'
@@ -724,7 +769,7 @@ class ReportBuilder:
         headHtml = ''.join(f'<th>{_esc(h)}</th>' for h in headers)
         return (
             f'<div class="subtable-block">'
-            f'<div class="subtable-title">Serial Number Measurements ({totalRows:,} rows)</div>'
+            f'<div class="subtable-title">Tracked Serial Numbers ({totalRows:,} matching row(s))</div>'
             f'<table class="data-table"><thead><tr>{headHtml}</tr></thead>'
             f'<tbody>{"".join(rowsHtml)}</tbody></table>'
             f'{truncNote}'
@@ -1360,10 +1405,11 @@ class ReportBuilder:
     el.innerHTML = '';
     const layout = Object.assign({{}}, spec.layout || {{}});
     if (IS_EAGER) {{
+      const explicitW = parseInt(el.getAttribute('data-pdf-width') || '0', 10);
       const rectW = Math.floor(el.getBoundingClientRect().width || 0);
-      const isTwoCol = Boolean(el.closest('.two-col'));
-      const fallbackW = isTwoCol ? 488 : 992;
-      const w = rectW >= 260 ? rectW : fallbackW;
+      const isTwoCol = Boolean(el.closest('.two-col')) || (Boolean(el.closest('.three-bento')) && !Boolean(el.closest('.span-2')));
+      const fallbackW = explicitW >= 260 ? explicitW : (isTwoCol ? 486 : 996);
+      const w = (rectW >= 260 && Math.abs(rectW - fallbackW) <= 40) ? rectW : fallbackW;
       el.style.width = w + 'px';
       layout.width = w;
       layout.autosize = false;
@@ -1470,7 +1516,7 @@ class ReportBuilder:
 <style>
   @page {{
     size: A4 landscape;
-    margin: 10mm;
+    margin: 8mm;
   }}
   * {{ box-sizing: border-box; }}
   body {{
@@ -1615,27 +1661,29 @@ class ReportBuilder:
   .banner-warn {{ background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }}
   .metrics-strip {{
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
-    gap: 6px;
-    margin-bottom: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+    gap: 5px;
+    margin-bottom: 8px;
   }}
   .metric-cell {{
     background: #f8fafc;
     border: 1px solid #e2e8f0;
     border-radius: 4px;
-    padding: 5px 8px;
+    padding: 4px 6px;
   }}
   .m-lbl {{
-    font-size: 10px;
+    font-size: 9.5px;
     color: #57606a;
     text-transform: uppercase;
     letter-spacing: 0.02em;
+    white-space: nowrap;
   }}
   .m-val {{
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     font-family: "Consolas", "Cascadia Mono", monospace;
     color: #111827;
+    white-space: nowrap;
   }}
   .kpi-grid {{
     display: grid;
@@ -1666,16 +1714,20 @@ class ReportBuilder:
   }}
   .charts-grid {{
     display: grid;
-    gap: 10px;
+    gap: 8px;
   }}
   .charts-grid.two-col {{ grid-template-columns: 1fr 1fr; }}
   .charts-grid.one-col {{ grid-template-columns: 1fr; }}
+  .charts-grid.three-bento {{ grid-template-columns: 1fr 1fr; }}
+  .charts-grid.three-bento .chart-box.span-2 {{ grid-column: 1 / -1; }}
   .chart-box {{
     border: 1px solid #e5e7eb;
     border-radius: 4px;
     background: #ffffff;
-    padding: 4px;
+    padding: 3px;
     overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }}
   .plotly-slot {{ width: 100%; }}
   .chart-placeholder {{
@@ -1741,8 +1793,10 @@ class ReportBuilder:
     .no-print {{ display: none !important; }}
     .test-card, .report-section {{
       border: 1px solid #cbd5e1;
-      margin-bottom: 10px;
+      padding: 9px 12px;
+      margin-bottom: 8px;
     }}
+    .test-card.allow-break,
     .report-section:has(.table-wrap) {{
       break-inside: auto;
       page-break-inside: auto;

@@ -2,7 +2,7 @@ import math
 import re
 
 import pandas as pd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -23,6 +23,48 @@ def _collectSortedVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
         if df is not None and not df.empty and 'Variant' in df.columns:
             found.update(df['Variant'].dropna().astype(str).unique().tolist())
     return sorted(found, key=naturalSortKey)
+
+
+class CheckableRangeListWidget(QListWidget):
+    """QListWidget supporting Shift + Left Click range checking (from-to)."""
+    rangeCheckApplied = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._lastClickedRow = -1
+
+    def mousePressEvent(self, event):
+        pos = event.position().toPoint() if hasattr(event, 'position') else event.pos()
+        item = self.itemAt(pos)
+        
+        # Shift + Left Click on any row in the list
+        if event.button() == Qt.MouseButton.LeftButton and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) and item:
+            currentRow = self.row(item)
+            if self._lastClickedRow >= 0 and self._lastClickedRow != currentRow:
+                anchorItem = self.item(self._lastClickedRow)
+                # Apply the state of the anchor item (or toggle if anchor is missing)
+                targetState = anchorItem.checkState() if anchorItem else (
+                    Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
+                )
+                start = min(self._lastClickedRow, currentRow)
+                end = max(self._lastClickedRow, currentRow)
+
+                self.blockSignals(True)
+                for r in range(start, end + 1):
+                    it = self.item(r)
+                    if it:
+                        it.setCheckState(targetState)
+                self.blockSignals(False)
+
+                self._lastClickedRow = currentRow
+                self.setCurrentItem(item)
+                self.rangeCheckApplied.emit()
+                event.accept()
+                return
+
+        if item:
+            self._lastClickedRow = self.row(item)
+        super().mousePressEvent(event)
 
 
 class _ReportOutputSection(QGroupBox):
@@ -170,7 +212,7 @@ class PlotsReportDialog(QDialog):
             quickRow2.addWidget(btn, 1)
 
         self.selInfoLabel = QLabel('')
-        self.testList = QListWidget()
+        self.testList = CheckableRangeListWidget()
         self.testList.setAlternatingRowColors(True)
 
         testsLayout.addLayout(searchRow)
@@ -316,6 +358,7 @@ class PlotsReportDialog(QDialog):
         self.searchEdit.textChanged.connect(self._populateTestList)
         self.regexBtn.toggled.connect(self._populateTestList)
         self.testList.itemChanged.connect(self._onTestItemChanged)
+        self.testList.rangeCheckApplied.connect(self._syncAllCheckedFromList)
 
         self.variantCombo.currentIndexChanged.connect(self._onVariantChanged)
         self.splitByVariantCheck.toggled.connect(self._updateVariantControls)
@@ -617,6 +660,20 @@ class PlotsReportDialog(QDialog):
 
     def shouldOpenAfter(self) -> bool:
         return self.outputSection.shouldOpenAfter()
+
+    
+
+    def _syncAllCheckedFromList(self):
+        """Synchronizes internal checked set after a bulk Shift+Click range operation."""
+        self._checkedTests.clear()
+        for i in range(self.testList.count()):
+            it = self.testList.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                name = it.data(Qt.ItemDataRole.UserRole)
+                if name:
+                    self._checkedTests.add(name)
+        self._updateSelectionInfo()
+        self._syncLimitOptions()
 
 
 class YieldReportDialog(QDialog):
