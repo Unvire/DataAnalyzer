@@ -277,6 +277,9 @@ class PlotlyView(QWidget):
             var currentPointData = {{}};
             var currentLayoutXTitle = '';
             var enablePointCard = {'true' if self._enablePointCard else 'false'};
+            var enableScrollZoomY = false;
+            var pendingWheelRanges = {{ x: null, y: null }};
+            var wheelRafId = null;
 
             window.setTheme = function(mode) {{
                 document.documentElement.setAttribute('data-theme', mode === 'light' ? 'light' : 'dark');
@@ -433,12 +436,83 @@ class PlotlyView(QWidget):
                 }} catch (e) {{}}
             }}
 
+            function flushWheelZoom() {{
+                wheelRafId = null;
+                var update = {{}};
+                if (pendingWheelRanges.x) {{
+                    update['xaxis.range'] = pendingWheelRanges.x;
+                }}
+                if (pendingWheelRanges.y) {{
+                    update['yaxis.range'] = pendingWheelRanges.y;
+                }}
+                pendingWheelRanges.x = null;
+                pendingWheelRanges.y = null;
+                if (Object.keys(update).length > 0 && typeof Plotly !== 'undefined') {{
+                    Plotly.relayout(plotDiv, update);
+                }}
+            }}
+
+            function zoomAxisRange(curRange, frac, factor) {{
+                var r0 = Number(curRange[0]);
+                var r1 = Number(curRange[1]);
+                if (!isFinite(r0) || !isFinite(r1)) return null;
+                var anchor = r0 + frac * (r1 - r0);
+                var n0 = anchor - (anchor - r0) * factor;
+                var n1 = anchor + (r1 - anchor) * factor;
+                if (!isFinite(n0) || !isFinite(n1) || Math.abs(n1 - n0) < 1e-12) return null;
+                return [n0, n1];
+            }}
+
+            plotDiv.addEventListener('wheel', function(e) {{
+                if (!enableScrollZoomY || !isPlotDisplayed() || !plotDiv._fullLayout) return;
+                var fl = plotDiv._fullLayout;
+                var size = fl._size;
+                if (!size || size.w <= 0 || size.h <= 0) return;
+
+                var rect = plotDiv.getBoundingClientRect();
+                var mx = e.clientX - rect.left;
+                var my = e.clientY - rect.top;
+                if (mx < 0 || mx > (size.l + size.w) || my < size.t || my > (size.t + size.h)) {{
+                    return;
+                }}
+
+                e.preventDefault();
+                e.stopPropagation();
+                card.style.display = 'none';
+
+                var normDelta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+                if (normDelta === 0) return;
+                var clamped = Math.max(-1.5, Math.min(1.5, normDelta / 100));
+                var factor = Math.pow(1.2, clamped);
+
+                if (e.shiftKey && fl.xaxis && fl.xaxis.range) {{
+                    var xFrac = Math.max(0, Math.min(1, (mx - size.l) / size.w));
+                    var nextX = zoomAxisRange(pendingWheelRanges.x || fl.xaxis.range, xFrac, factor);
+                    if (nextX) pendingWheelRanges.x = nextX;
+                }} else if (fl.yaxis && fl.yaxis.range) {{
+                    var yFrac = Math.max(0, Math.min(1, 1 - (my - size.t) / size.h));
+                    var nextY = zoomAxisRange(pendingWheelRanges.y || fl.yaxis.range, yFrac, factor);
+                    if (nextY) pendingWheelRanges.y = nextY;
+                }}
+
+                if ((pendingWheelRanges.x || pendingWheelRanges.y) && !wheelRafId) {{
+                    wheelRafId = requestAnimationFrame(flushWheelZoom);
+                }}
+            }}, {{ passive: false }});
+
             window.renderPlot = function(figObj) {{
                 card.style.display = 'none';
                 msgOverlay.style.display = 'none';
                 plotDiv.style.display = 'block';
+                pendingWheelRanges.x = null;
+                pendingWheelRanges.y = null;
+                if (wheelRafId) {{
+                    cancelAnimationFrame(wheelRafId);
+                    wheelRafId = null;
+                }}
 
                 var layout = figObj.layout || {{}};
+                enableScrollZoomY = Boolean(layout.meta && layout.meta.scrollZoomY);
                 currentLayoutXTitle = (layout.xaxis && layout.xaxis.title && layout.xaxis.title.text)
                     ? String(layout.xaxis.title.text)
                     : '';
@@ -453,6 +527,13 @@ class PlotlyView(QWidget):
 
             window.showMessage = function(msg) {{
                 card.style.display = 'none';
+                enableScrollZoomY = false;
+                pendingWheelRanges.x = null;
+                pendingWheelRanges.y = null;
+                if (wheelRafId) {{
+                    cancelAnimationFrame(wheelRafId);
+                    wheelRafId = null;
+                }}
                 if (typeof Plotly !== 'undefined') {{
                     try {{ Plotly.purge(plotDiv); }} catch (e) {{}}
                 }}

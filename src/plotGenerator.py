@@ -223,6 +223,7 @@ class PlotlyChartGenerator:
             self._applyScalarLimitsRange(fig, ctx, axis='y', fallbackMin=minPlotY, fallbackMax=maxPlotY,
                 logScale=(logScale and not ctx.useSymlog))
 
+        fig.update_layout(dragmode='pan', meta={'scrollZoomY': True})
         return fig
 
 

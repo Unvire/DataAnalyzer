@@ -45,6 +45,8 @@ def test_sequencePlot_createsSiteTracesAndLimits(scalarDf):
     assert 'USL' in traceNames
     # Sites are added before limit traces
     assert traceNames.index('Site 2 (2)') < traceNames.index('LSL')
+    assert fig.layout.dragmode == 'pan'
+    assert fig.layout.meta == {'scrollZoomY': True}
 
 
 def test_capabilityPlot_handlesNormalAndConstantData(scalarDf):
