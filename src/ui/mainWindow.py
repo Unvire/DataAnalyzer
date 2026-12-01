@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QProgressBar, QSplitter
+from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter
 
 from src.measurementEngine import MeasurementEngine
 from src.plotGenerator import PlotlyChartGenerator
@@ -12,7 +12,7 @@ from src.processCalculator import ProcessParameterCalculator
 from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, filterByLimitSet
 from src.ui.reportCoordinator import ReportCoordinator
 from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
-
+from src.ui.themeManager import ThemeManager
 
 class DataAnalyzerWindow(QMainWindow):
     def __init__(self, version:str):
@@ -61,6 +61,12 @@ class DataAnalyzerWindow(QMainWindow):
         self.statusBar().addWidget(self.statusLabel, 1)
         self.statusBar().addPermanentWidget(self.progressBar)
 
+        self.themeToggleButton = QPushButton()
+        self.themeToggleButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.themeToggleButton.setFixedHeight(22)
+        self._syncThemeButton(ThemeManager.instance().theme)
+        self.statusBar().addPermanentWidget(self.themeToggleButton)
+
     def _bindEvents(self):
         self.sidebar.processorChanged.connect(self._onProcessorChanged)
         self.sidebar.openFolderRequested.connect(self._onOpenFolder)
@@ -75,6 +81,9 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.generateYieldReportRequested.connect(self._onGenerateYieldReport)
         self.workspace.generatePivotReportRequested.connect(self._onGeneratePivotReport)
         self.reportCoordinator.statusMessage.connect(self.statusLabel.setText)
+
+        self.themeToggleButton.clicked.connect(ThemeManager.instance().toggleTheme)
+        ThemeManager.instance().themeChanged.connect(self._syncThemeButton)
 
     def _onProcessorChanged(self, processorName:str):
         self._selectedProcessorType = processorName
@@ -373,3 +382,12 @@ class DataAnalyzerWindow(QMainWindow):
                 outputFormat=dialog.getOutputFormat(),
                 openAfter=dialog.shouldOpenAfter(),
             )
+
+    def _syncThemeButton(self, mode: str):
+        if mode == 'light':
+            self.themeToggleButton.setText('🌙 Dark')
+            self.themeToggleButton.setToolTip('Switch to Dark mode')
+            
+        else:
+            self.themeToggleButton.setText('☀ Light')
+            self.themeToggleButton.setToolTip('Switch to Light mode')

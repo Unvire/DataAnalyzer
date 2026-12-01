@@ -8,17 +8,18 @@ from PySide6.QtCore import QModelIndex, QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter, QTableView,
-    QVBoxLayout, QWidget, QSizePolicy
+    QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+    QTableView, QVBoxLayout, QWidget,
 )
 
 from src.processCalculator import METRIC_HELP
 from src.siFormatter import formatSiValue
+from src.ui.themeManager import ThemeManager
 from src.ui.widgets.dataTableModel import PandasTableModel
+from src.ui.widgets.exportActionsBar import ExportActionsBar
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.workers import YieldAnalysisWorker
 from src.yieldParetoAnalyzer import BatchSummaryResult, YieldParetoAnalyzer
-from src.ui.widgets.exportActionsBar import ExportActionsBar
 
 
 class YieldSummaryTableModel(PandasTableModel):
@@ -83,23 +84,16 @@ class YieldSummaryTableModel(PandasTableModel):
         'sigma': 'sigma',
     }
 
-    COLOR_OK = QColor('#66bb6a')
-    COLOR_WARN = QColor('#ffa726')
-    COLOR_BAD = QColor('#ef5350')
-
-    def headerData(self, section:int, orientation:Qt.Orientation, role:int=Qt.ItemDataRole.DisplayRole):
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self._columnNames):
             colName = self._columnNames[section]
-
             if role == Qt.ItemDataRole.DisplayRole:
                 return self.HEADER_LABELS.get(colName, colName)
-            
             if role == Qt.ItemDataRole.ToolTipRole:
                 return self.HEADER_TOOLTIPS.get(colName, '')
-            
         return super().headerData(section, orientation, role)
 
-    def data(self, index:QModelIndex, role:int=Qt.ItemDataRole.DisplayRole):
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
 
@@ -128,7 +122,7 @@ class YieldSummaryTableModel(PandasTableModel):
 
         return None
 
-    def getTestNameAtRow(self, viewRow:int) -> str:
+    def getTestNameAtRow(self, viewRow: int) -> str:
         if viewRow < 0 or viewRow >= len(self._viewIndices) or 'TestName' not in self._columnNames:
             return ''
         colIdx = self._columnNames.index('TestName')
@@ -173,56 +167,46 @@ class YieldSummaryTableModel(PandasTableModel):
 
         if colName == 'TestName':
             return str(value)
-        
         if colName in ('Samples', 'Fails', 'FailLow', 'FailHigh'):
             return f'{int(value):,}'
-        
         if colName == 'YieldPct':
             return f'{float(value):.2f}%'
-        
         if colName == 'DPMO':
             v = float(value)
             if v == 0.0:
                 return '0'
             return f'{v:.1f}' if v < 10.0 else f'{v:,.0f}'
-
         if colName in ('Ppk', 'Cpk', 'PpkNP'):
             return f'{float(value):.2f}'
-        
         if colName == 'SiteDeltaPct':
             return f'{float(value):.1f}%'
-
         if colName in ('LSL', 'USL', 'Mean', 'Sigma'):
             return formatSiValue(float(value), precision=4)
-        
         return str(value)
 
     @classmethod
-    def _getStatusColor(cls, colName:str, value) -> QColor|None:
+    def _getStatusColor(cls, colName: str, value) -> QColor | None:
         if cls._isMissing(value):
             return None
 
+        colors = ThemeManager.instance().colors()
         if colName == 'Fails':
-            return cls.COLOR_BAD if int(value) > 0 else cls.COLOR_OK
-        
+            return colors.qcolor('bad' if int(value) > 0 else 'ok')
         if colName == 'YieldPct':
             v = float(value)
             if v >= 99.5:
-                return cls.COLOR_OK
-            return cls.COLOR_WARN if v >= 98.0 else cls.COLOR_BAD
-        
+                return colors.qcolor('ok')
+            return colors.qcolor('warn' if v >= 98.0 else 'bad')
         if colName in ('Ppk', 'Cpk', 'PpkNP'):
             v = float(value)
             if v >= 1.33:
-                return cls.COLOR_OK
-            return cls.COLOR_WARN if v >= 1.00 else cls.COLOR_BAD
-        
+                return colors.qcolor('ok')
+            return colors.qcolor('warn' if v >= 1.00 else 'bad')
         if colName == 'SiteDeltaPct':
             v = float(value)
             if v <= 10.0:
-                return cls.COLOR_OK
-            return cls.COLOR_WARN if v <= 25.0 else cls.COLOR_BAD
-        
+                return colors.qcolor('ok')
+            return colors.qcolor('warn' if v <= 25.0 else 'bad')
         return None
 
 
@@ -251,6 +235,8 @@ class YieldParetoTab(QWidget):
         self._bindEvents()
         self._setControlsEnabled(False)
 
+        ThemeManager.instance().themeChanged.connect(self._onThemeChanged)
+
     def _buildUi(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -267,14 +253,8 @@ class YieldParetoTab(QWidget):
             'Weakest Capability (Ppk)',
             'Highest Site Delta (%)',
         ])
-        self.chartModeComboBox.setStyleSheet("""
-            QComboBox {
-                font-weight: 600;
-                border: 1px solid #3574f0;
-                padding: 4px 10px;
-                min-width: 185px;
-            }
-        """)
+        self.chartModeComboBox.setProperty('primary', True)
+        self.chartModeComboBox.setMinimumWidth(185)
 
         self.siteLabel = QLabel('Site:')
         self.siteComboBox = QComboBox()
@@ -299,7 +279,13 @@ class YieldParetoTab(QWidget):
         self.topNComboBox.addItems(['15', '20', '30', '50', 'All'])
         self.topNComboBox.setCurrentText('20')
 
-        for combo in (self.chartModeComboBox, self.siteComboBox, self.limitsComboBox, self.topNComboBox, self.variantComboBox):
+        for combo in (
+            self.chartModeComboBox,
+            self.siteComboBox,
+            self.limitsComboBox,
+            self.topNComboBox,
+            self.variantComboBox,
+        ):
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.exportBar = ExportActionsBar(
@@ -391,7 +377,7 @@ class YieldParetoTab(QWidget):
         self.restoreHiddenButton.setVisible(False)
 
         self.tableInfoLabel = QLabel('No data loaded')
-        self.tableInfoLabel.setStyleSheet('color: #9da0a8;')
+        self.tableInfoLabel.setProperty('muted', True)
 
         filterRow.addWidget(self.searchEdit, 1)
         filterRow.addWidget(self.regexButton)
@@ -430,26 +416,18 @@ class YieldParetoTab(QWidget):
     @staticmethod
     def _createKpiCard(title: str) -> tuple[QFrame, QLabel]:
         frame = QFrame()
-        frame.setStyleSheet("""
-            QFrame {
-                background-color: #26282e;
-                border: 1px solid #393b40;
-                border-radius: 6px;
-            }
-        """)
+        frame.setProperty('kpiCard', True)
         cardLayout = QVBoxLayout(frame)
         cardLayout.setContentsMargins(10, 6, 10, 6)
         cardLayout.setSpacing(2)
 
         titleLabel = QLabel(title)
-        titleLabel.setStyleSheet('color: #9da0a8; font-size: 11px; border: none;')
+        titleLabel.setProperty('kpiTitle', True)
 
         valLabel = QLabel('—')
         valLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        valLabel.setStyleSheet(
-            'color: #dfe1e5; font-size: 13px; font-weight: 600; '
-            'font-family: "Consolas", "Cascadia Mono", monospace; border: none;'
-        )
+        valLabel.setProperty('kpiValue', True)
+        valLabel.setProperty('status', 'neutral')
 
         cardLayout.addWidget(titleLabel)
         cardLayout.addWidget(valLabel)
@@ -459,6 +437,7 @@ class YieldParetoTab(QWidget):
         self.chartModeComboBox.currentTextChanged.connect(self._redrawParetoChart)
         self.topNComboBox.currentTextChanged.connect(self._redrawParetoChart)
         self.siteComboBox.currentTextChanged.connect(self._onAnalysisParamsChanged)
+        self.variantComboBox.currentTextChanged.connect(self._onAnalysisParamsChanged)
         self.limitsComboBox.currentTextChanged.connect(self._onAnalysisParamsChanged)
 
         self.searchEdit.textChanged.connect(lambda _: self._filterTimer.start())
@@ -478,9 +457,10 @@ class YieldParetoTab(QWidget):
 
         self.splitLimitsButton.toggled.connect(self._onSplitLimitsToggled)
 
-        self.variantComboBox.currentTextChanged.connect(self._onAnalysisParamsChanged)
+    def _onThemeChanged(self, *_):
+        self.tableView.viewport().update()
 
-    def setMeasurements(self, measurements:dict[str, pd.DataFrame], isTabActive:bool, resetExcluded:bool=False):
+    def setMeasurements(self, measurements: dict[str, pd.DataFrame], isTabActive: bool, resetExcluded: bool = False):
         self._measurements = measurements
         self._rawResult = None
         self._lastResult = None
@@ -521,21 +501,30 @@ class YieldParetoTab(QWidget):
         reqId = self._requestCounter
 
         site = self.siteComboBox.currentText()
+        variant = self._getSelectedVariant()
         limitsMode = self.limitsComboBox.currentText()
 
         self.plotView.showMessage('Calculating Yield & Pareto across all tests...')
         self.tableInfoLabel.setText('Calculating...')
 
         splitLimits = self.splitLimitsButton.isChecked()
-        worker = YieldAnalysisWorker(analyzer=self._analyzer, measurements=self._measurements, site=site,
-            limitsMode=limitsMode, requestId=reqId, splitMultiLimits=splitLimits, parent=self)
-        
+        worker = YieldAnalysisWorker(
+            analyzer=self._analyzer,
+            measurements=self._measurements,
+            site=site,
+            limitsMode=limitsMode,
+            requestId=reqId,
+            splitMultiLimits=splitLimits,
+            variant=variant,
+            parent=self,
+        )
+
         worker.finishedAnalysis.connect(self._onAnalysisFinished)
         worker.errorOccurred.connect(self._onAnalysisError)
         self._worker = worker
         worker.start()
 
-    def _onAnalysisFinished(self, requestId:int):
+    def _onAnalysisFinished(self, requestId: int):
         if requestId != self._requestCounter or self._worker is None:
             return
         result = self._worker.result
@@ -545,7 +534,7 @@ class YieldParetoTab(QWidget):
         self._rawResult = result
         self._rebuildViewFromExclusions(emitStatus=True)
 
-    def _rebuildViewFromExclusions(self, emitStatus:bool=False):
+    def _rebuildViewFromExclusions(self, emitStatus: bool = False):
         if self._rawResult is None:
             return
 
@@ -563,7 +552,7 @@ class YieldParetoTab(QWidget):
                 f'({result.totalFails:,} total fails){hiddenSuffix}'
             )
 
-    def _onAnalysisError(self, errorMessage:str):
+    def _onAnalysisError(self, errorMessage: str):
         self.plotView.showMessage(f'Analysis error: {errorMessage}')
         self.tableInfoLabel.setText('Analysis error')
 
@@ -610,7 +599,7 @@ class YieldParetoTab(QWidget):
         if selected:
             self._excludeTests(selected)
 
-    def _restoreTests(self, testNames:list[str]|None=None):
+    def _restoreTests(self, testNames: list[str] | None = None):
         if not self._excludedTests:
             return
 
@@ -659,7 +648,7 @@ class YieldParetoTab(QWidget):
         pos = self.restoreHiddenButton.mapToGlobal(QPoint(0, self.restoreHiddenButton.height()))
         menu.exec(pos)
 
-    def _onTableContextMenu(self, pos:QPoint):
+    def _onTableContextMenu(self, pos: QPoint):
         if self._rawResult is None:
             return
 
@@ -707,23 +696,21 @@ class YieldParetoTab(QWidget):
         if not menu.isEmpty():
             menu.exec(self.tableView.viewport().mapToGlobal(pos))
 
-    def _updateKpiCards(self, result:BatchSummaryResult):
+    def _updateKpiCards(self, result: BatchSummaryResult):
         if result.boardYieldPct is not None:
-            color = self._yieldColor(result.boardYieldPct)
             self._setKpiValue(
                 'boardYield',
                 f'{result.boardYieldPct:.2f}%',
-                color=color,
+                status=self._yieldStatus(result.boardYieldPct),
                 tooltip=f'Passed runs: {result.totalRuns - result.failedRuns:,} / {result.totalRuns:,}',
             )
         else:
             self._setKpiValue('boardYield', '—')
 
-        failColor = '#ef5350' if result.failingTestsCount > 0 else '#66bb6a'
         self._setKpiValue(
             'failingTests',
             f'{result.failingTestsCount:,} / {result.totalTests:,}',
-            color=failColor,
+            status='bad' if result.failingTestsCount > 0 else 'ok',
             tooltip=f'{result.failingTestsCount:,} active tests had at least 1 out-of-limits measurement',
         )
 
@@ -731,7 +718,7 @@ class YieldParetoTab(QWidget):
         self._setKpiValue(
             'totalFails',
             f'{result.totalFails:,}',
-            color='#ef5350' if result.totalFails > 0 else '#66bb6a',
+            status='bad' if result.totalFails > 0 else 'ok',
             tooltip=f'Total measurement failures: {result.totalFails:,} / {result.totalMeasurements:,}{measYieldStr}',
         )
 
@@ -740,7 +727,7 @@ class YieldParetoTab(QWidget):
             self._setKpiValue(
                 'worstYield',
                 f'{result.worstYieldPct:.2f}% ({shortName})',
-                color=self._yieldColor(result.worstYieldPct),
+                status=self._yieldStatus(result.worstYieldPct),
                 tooltip=f'Test: {result.worstYieldTest}\nYield: {result.worstYieldPct:.2f}%',
             )
         else:
@@ -748,24 +735,24 @@ class YieldParetoTab(QWidget):
 
         if result.worstPpkValue is not None:
             shortName = self._truncateText(result.worstPpkTest, 18)
-            ppkColor = '#66bb6a' if result.worstPpkValue >= 1.33 else ('#ffa726' if result.worstPpkValue >= 1.0 else '#ef5350')
+            ppkStatus = 'ok' if result.worstPpkValue >= 1.33 else ('warn' if result.worstPpkValue >= 1.0 else 'bad')
             self._setKpiValue(
                 'worstPpk',
                 f'{result.worstPpkValue:.2f} ({shortName})',
-                color=ppkColor,
+                status=ppkStatus,
                 tooltip=f'Test: {result.worstPpkTest}\nPpk: {result.worstPpkValue:.3f}',
             )
         else:
             self._setKpiValue('worstPpk', '—')
 
-    def _setKpiValue(self, key:str, text:str, color:str='#dfe1e5', tooltip:str=''):
+    def _setKpiValue(self, key: str, text: str, status: str = 'neutral', tooltip: str = ''):
         label = self._kpiLabels[key]
         label.setText(text)
         label.setToolTip(tooltip)
-        label.setStyleSheet(
-            f'color: {color}; font-size: 13px; font-weight: 600; '
-            'font-family: "Consolas", "Cascadia Mono", monospace; border: none;'
-        )
+        if label.property('status') != status:
+            label.setProperty('status', status)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
     def _applyOnlyFailingFilter(self, *_):
         if self._lastResult is None:
@@ -791,6 +778,7 @@ class YieldParetoTab(QWidget):
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.tableView.setColumnWidth(0, 240)
+        header.setResizeContentsPrecision(50)
         for col in range(1, colCount):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
 
@@ -800,7 +788,7 @@ class YieldParetoTab(QWidget):
         self.tableModel.setFilterQuery(query, column=-1, regexEnabled=regexEnabled)
 
         if self.tableModel.hasRegexError:
-            self.searchEdit.setStyleSheet('border: 1px solid #d9534f;')
+            self.searchEdit.setStyleSheet(f'border: 1px solid {ThemeManager.instance().colors().bad};')
         else:
             self.searchEdit.setStyleSheet('')
 
@@ -824,7 +812,7 @@ class YieldParetoTab(QWidget):
     def _onTableRowDoubleClicked(self, index: QModelIndex):
         if not index.isValid():
             return
-        
+
         displayName = self.tableModel.getTestNameAtRow(index.row())
         if displayName:
             origName, limitKey = self._resolveDrillDown(displayName)
@@ -877,7 +865,7 @@ class YieldParetoTab(QWidget):
         self.siteComboBox.blockSignals(False)
 
     @staticmethod
-    def _collectAllSites(measurements:dict[str, pd.DataFrame]) -> list[str]:
+    def _collectAllSites(measurements: dict[str, pd.DataFrame]) -> list[str]:
         sites: set[str] = set()
         for df in measurements.values():
             if df is not None and not df.empty and 'Site' in df.columns:
@@ -885,10 +873,22 @@ class YieldParetoTab(QWidget):
         return sorted(sites)
 
     def _setControlsEnabled(self, enabled: bool):
-        widgetList = [self.chartModeLabel, self.chartModeComboBox, self.siteLabel, self.siteComboBox, self.limitsLabel, self.limitsComboBox, 
-            self.topNLabel, self.topNComboBox, self.searchEdit, self.regexButton, self.onlyFailingButton, self.splitLimitsButton,
-            self.variantComboBox, self.variantLabel]
-        
+        widgetList = (
+            self.chartModeLabel,
+            self.chartModeComboBox,
+            self.siteLabel,
+            self.siteComboBox,
+            self.limitsLabel,
+            self.limitsComboBox,
+            self.topNLabel,
+            self.topNComboBox,
+            self.searchEdit,
+            self.regexButton,
+            self.onlyFailingButton,
+            self.splitLimitsButton,
+            self.variantComboBox,
+            self.variantLabel,
+        )
         for widget in widgetList:
             widget.setEnabled(enabled)
         self.excludeSelectedButton.setEnabled(enabled and bool(self._getSelectedTestNames()))
@@ -896,15 +896,15 @@ class YieldParetoTab(QWidget):
         self._updateLimitsComboState()
 
     @staticmethod
-    def _yieldColor(pct:float) -> str:
+    def _yieldStatus(pct: float) -> str:
         if pct >= 99.5:
-            return '#66bb6a'
+            return 'ok'
         if pct >= 98.0:
-            return '#ffa726'
-        return '#ef5350'
+            return 'warn'
+        return 'bad'
 
     @staticmethod
-    def _truncateText(text:str, maxLen:int) -> str:
+    def _truncateText(text: str, maxLen: int) -> str:
         return text if len(text) <= maxLen else f'{text[:maxLen - 1]}…'
 
     def clear(self):
@@ -934,11 +934,10 @@ class YieldParetoTab(QWidget):
         self.splitLimitsButton.blockSignals(False)
 
         self._updateVariantOptions([])
-
         self._updateRestoreButton()
 
         for key in self._kpiLabels:
-            self._setKpiValue(key, '—')
+            self._setKpiValue(key, '—', status='neutral')
 
         self._updateSiteOptions([])
         self.tableView.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -948,6 +947,10 @@ class YieldParetoTab(QWidget):
         self.plotView.showMessage('Data cleared.')
 
     def cleanup(self):
+        try:
+            ThemeManager.instance().themeChanged.disconnect(self._onThemeChanged)
+        except (TypeError, RuntimeError):
+            pass
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(1500)
         self.plotView.cleanup()
@@ -974,7 +977,7 @@ class YieldParetoTab(QWidget):
             return self._lastResult.testSources[displayTestName]
         return displayTestName, ''
 
-    def _updateVariantOptions(self, variants:list[str]):
+    def _updateVariantOptions(self, variants: list[str]):
         previousKey = self._getSelectedVariant()
 
         self.variantComboBox.blockSignals(True)
@@ -999,17 +1002,17 @@ class YieldParetoTab(QWidget):
         return str(data) if data else (self.variantComboBox.currentText() or 'All variants')
 
     @staticmethod
-    def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
+    def _collectAllVariants(measurements: dict[str, pd.DataFrame]) -> list[str]:
         variants: set[str] = set()
         for df in measurements.values():
             if df is not None and not df.empty and 'Variant' in df.columns:
                 variants.update(df['Variant'].dropna().astype(str).unique().tolist())
         return sorted(variants)
 
-    def getSummaryDataFrame(self) -> pd.DataFrame|None:
+    def getSummaryDataFrame(self) -> pd.DataFrame | None:
         return self._lastResult.summaryDf if self._lastResult is not None else None
 
-    def getReportContext(self) -> dict|None:
+    def getReportContext(self) -> dict | None:
         if self._lastResult is None:
             return None
         topNText = self.topNComboBox.currentText()
@@ -1020,6 +1023,7 @@ class YieldParetoTab(QWidget):
             'topN': None if topNText == 'All' else int(topNText),
             'site': self.siteComboBox.currentText(),
             'variant': self._getSelectedVariant(),
+            'variantDisplay': self.variantComboBox.currentText(),
             'limitsMode': self.limitsComboBox.currentText(),
             'splitMultiLimits': self.splitLimitsButton.isChecked(),
             'excludedTests': sorted(self._excludedTests),

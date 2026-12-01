@@ -10,12 +10,12 @@ from PySide6.QtWidgets import (
 )
 
 from src.limitSets import LimitSetOption
-
+from src.ui.themeManager import ThemeManager
 from src.ui.widgets.dataTableModel import PandasTableModel
+from src.ui.widgets.exportActionsBar import ExportActionsBar
+from src.ui.widgets.pivotTab import PivotTab
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.widgets.yieldParetoTab import YieldParetoTab
-from src.ui.widgets.pivotTab import PivotTab
-from src.ui.widgets.exportActionsBar import ExportActionsBar
 
 
 class WorkspacePanel(QWidget):
@@ -34,6 +34,7 @@ class WorkspacePanel(QWidget):
         self._currentRawTestName = ''
         self._pendingRawData: tuple[str, pd.DataFrame] | None = None
         self._rawDataDirty = False
+        self._snMatchState: tuple[int, int, bool] = (0, 0, False)
 
         self._rawFilterTimer = QTimer(self)
         self._rawFilterTimer.setSingleShot(True)
@@ -48,6 +49,8 @@ class WorkspacePanel(QWidget):
         self._buildUi()
         self._bindEvents()
         self.setPlotControlsEnabled(False)
+
+        ThemeManager.instance().themeChanged.connect(self._onThemeChanged)
 
     def _buildUi(self):
         layout = QVBoxLayout(self)
@@ -76,14 +79,8 @@ class WorkspacePanel(QWidget):
         self.plotTypeLabel = QLabel('Plot:')
         self.plotTypeComboBox = QComboBox()
         self.plotTypeComboBox.addItems(['Sequence', 'Capability (Histogram)', 'Boxplot'])
-        self.plotTypeComboBox.setStyleSheet("""
-            QComboBox {
-                font-weight: 600;
-                border: 1px solid #3574f0;
-                padding: 4px 10px;
-                min-width: 155px;
-            }
-        """)
+        self.plotTypeComboBox.setProperty('primary', True)
+        self.plotTypeComboBox.setMinimumWidth(155)
 
         self.siteLabel = QLabel('Site:')
         self.siteComboBox = QComboBox()
@@ -112,7 +109,13 @@ class WorkspacePanel(QWidget):
         self.limitsComboBox.view().setMinimumWidth(250)
         self.updateLimitSets([])
 
-        for combo in [self.plotTypeComboBox, self.siteComboBox, self.orderByComboBox, self.limitsComboBox, self.variantComboBox]:
+        for combo in (
+            self.plotTypeComboBox,
+            self.siteComboBox,
+            self.orderByComboBox,
+            self.limitsComboBox,
+            self.variantComboBox,
+        ):
             combo.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.valuesInLimitsButton = QPushButton('Only in limits')
@@ -162,7 +165,7 @@ class WorkspacePanel(QWidget):
         self.onlySnButton.setToolTip('Show ONLY measurements matching the entered SN (isolates golden unit)')
 
         self.snMatchLabel = QLabel('')
-        self.snMatchLabel.setStyleSheet('color: #9da0a8;')
+        self.snMatchLabel.setProperty('muted', True)
 
         snRow.addWidget(self.snFilterLabel)
         snRow.addWidget(self.snFilterEdit, 1)
@@ -231,7 +234,7 @@ class WorkspacePanel(QWidget):
         controlsRow.addWidget(self.exportCsvButton)
 
         self.tableInfoLabel = QLabel('No data loaded')
-        self.tableInfoLabel.setStyleSheet('color: #9da0a8;')
+        self.tableInfoLabel.setProperty('muted', True)
 
         self.tableModel = PandasTableModel()
         self.tableView = QTableView()
@@ -252,6 +255,7 @@ class WorkspacePanel(QWidget):
 
         self.plotTypeComboBox.currentTextChanged.connect(self._onPlotTypeChanged)
         self.siteComboBox.currentTextChanged.connect(self._emitOptionsChanged)
+        self.variantComboBox.currentTextChanged.connect(self._emitOptionsChanged)
         self.orderByComboBox.currentTextChanged.connect(self._emitOptionsChanged)
         self.limitsComboBox.currentIndexChanged.connect(self._emitOptionsChanged)
         self.valuesInLimitsButton.toggled.connect(self._emitOptionsChanged)
@@ -277,15 +281,15 @@ class WorkspacePanel(QWidget):
         self.yieldParetoTab.generateReportRequested.connect(self.generateYieldReportRequested.emit)
         self.pivotTab.generateReportRequested.connect(self.generatePivotReportRequested.emit)
 
-        self.variantComboBox.currentTextChanged.connect(self._emitOptionsChanged)
+    def _onThemeChanged(self, *_):
+        matchedCount, matchedSites, hasQuery = self._snMatchState
+        self.setSnMatchInfo(matchedCount, matchedSites, hasQuery)
 
     def _onTabChanged(self, index: int):
         if index == self._rawTabIndex and self._rawDataDirty:
             self._flushPendingRawData()
-
         elif index == self._yieldTabIndex:
             self.yieldParetoTab.refreshIfNeeded()
-
         elif index == self._pivotTabIndex:
             self.pivotTab.refreshIfNeeded()
 
@@ -314,7 +318,7 @@ class WorkspacePanel(QWidget):
         self.tableModel.setFilterQuery(query, columnIdx, regexEnabled=regexEnabled)
 
         if self.tableModel.hasRegexError:
-            self.rawSearchEdit.setStyleSheet('border: 1px solid #d9534f;')
+            self.rawSearchEdit.setStyleSheet(f'border: 1px solid {ThemeManager.instance().colors().bad};')
         else:
             self.rawSearchEdit.setStyleSheet('')
 
@@ -432,7 +436,7 @@ class WorkspacePanel(QWidget):
         self.snFilterLabel.setEnabled(True)
         self.snFilterEdit.setEnabled(True)
         self.onlySnButton.setEnabled(True)
-        self.variantLabel.setEnabled(True) 
+        self.variantLabel.setEnabled(True)
         self.variantComboBox.setEnabled(True)
 
         if self._isCxCy:
@@ -451,30 +455,32 @@ class WorkspacePanel(QWidget):
             self.orderByLabel.setEnabled(True)
             self.orderByComboBox.setEnabled(True)
             self.logScaleButton.setEnabled(True)
-
         elif currType in ('capability (histogram)', 'capability', 'histogram'):
             self.orderByLabel.setEnabled(False)
             self.orderByComboBox.setEnabled(False)
             self.logScaleButton.setEnabled(False)
-            
         elif currType == 'boxplot':
             self.orderByLabel.setEnabled(False)
             self.orderByComboBox.setEnabled(False)
             self.logScaleButton.setEnabled(True)
 
     def setSnMatchInfo(self, matchedCount: int, matchedSites: int, hasQuery: bool):
+        self._snMatchState = (matchedCount, matchedSites, hasQuery)
+        colors = ThemeManager.instance().colors()
+
         if not hasQuery:
             self.snMatchLabel.setText('')
-            self.snMatchLabel.setStyleSheet('color: #9da0a8;')
+            self.snMatchLabel.setStyleSheet('')
             return
 
         if matchedCount == 0:
             self.snMatchLabel.setText('No matching SN')
-            self.snMatchLabel.setStyleSheet('color: #ef5350; font-weight: 600;')
+            self.snMatchLabel.setStyleSheet(f'color: {colors.bad}; font-weight: 600;')
         else:
             siteWord = 'site' if matchedSites == 1 else 'sites'
+            matchColor = colors.warn if colors.mode == 'light' else '#ffd600'
             self.snMatchLabel.setText(f'Matched: {matchedCount:,} pts ({matchedSites} {siteWord})')
-            self.snMatchLabel.setStyleSheet('color: #ffd600; font-weight: 600;')
+            self.snMatchLabel.setStyleSheet(f'color: {matchColor}; font-weight: 600;')
 
     def setFigure(self, fig: go.Figure):
         self.plotView.setFigure(fig)
@@ -561,20 +567,33 @@ class WorkspacePanel(QWidget):
         self.pivotTab.clear()
 
         self.updateSites([])
+        self.updateVariants([])
         self.setPlotControlsEnabled(False)
         self.plotView.showMessage('Data cleared.')
 
         self.updateLimitSets([], preserveMode=False)
 
-    def setBatchMeasurements(self, measurements:dict[str, pd.DataFrame], resetExcluded:bool=False):
+    def setBatchMeasurements(self, measurements: dict[str, pd.DataFrame], resetExcluded: bool = False):
         currentIdx = self.tabs.currentIndex()
-        self.yieldParetoTab.setMeasurements(measurements, isTabActive=(currentIdx == self._yieldTabIndex), resetExcluded=resetExcluded)
-        self.pivotTab.setMeasurements(measurements, isTabActive=(currentIdx == self._pivotTabIndex), resetSelection=resetExcluded)
+        self.yieldParetoTab.setMeasurements(
+            measurements,
+            isTabActive=(currentIdx == self._yieldTabIndex),
+            resetExcluded=resetExcluded,
+        )
+        self.pivotTab.setMeasurements(
+            measurements,
+            isTabActive=(currentIdx == self._pivotTabIndex),
+            resetSelection=resetExcluded,
+        )
 
     def switchToPlotsTab(self):
         self.tabs.setCurrentIndex(self._plotsTabIndex)
 
     def cleanup(self):
+        try:
+            ThemeManager.instance().themeChanged.disconnect(self._onThemeChanged)
+        except (TypeError, RuntimeError):
+            pass
         self.plotView.cleanup()
         self.yieldParetoTab.cleanup()
         self.pivotTab.cleanup()
@@ -584,7 +603,7 @@ class WorkspacePanel(QWidget):
         self.siteComboBox.setCurrentIndex(0)
         self.siteComboBox.blockSignals(False)
 
-    def updateLimitSets(self, limitSets:list[LimitSetOption], preserveMode:bool=True):
+    def updateLimitSets(self, limitSets: list[LimitSetOption], preserveMode: bool = True):
         previousKey = self.getSelectedLimitMode() if preserveMode else 'All'
 
         self.limitsComboBox.blockSignals(True)
@@ -597,7 +616,6 @@ class WorkspacePanel(QWidget):
             for opt in limitSets:
                 self.limitsComboBox.addItem(opt.label, userData=opt.key)
 
-        # Keep All/Newest/Oldest across test switches; reset specific Limit #k when switching tests
         targetIdx = self.limitsComboBox.findData(previousKey)
         if targetIdx < 0:
             targetIdx = 0
@@ -612,10 +630,10 @@ class WorkspacePanel(QWidget):
         else:
             self.limitsComboBox.setToolTip('Select how specification limits are evaluated.')
 
-    def selectLimitMode(self, limitMode:str):
+    def selectLimitMode(self, limitMode: str):
         if not limitMode:
             return
-        
+
         idx = self.limitsComboBox.findData(limitMode)
         if idx >= 0:
             self.limitsComboBox.blockSignals(True)

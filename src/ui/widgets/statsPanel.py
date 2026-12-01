@@ -5,23 +5,10 @@ from PySide6.QtWidgets import (
 )
 
 from src.processCalculator import METRIC_HELP
+from src.ui.themeManager import ThemeManager
 
 
-STATS_GUIDE_HTML = """
-<style>
-    body { color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 1.45; }
-    h3 { color: #4c8dff; margin: 12px 0 6px 0; border-bottom: 1px solid #35373c; padding-bottom: 3px; }
-    ul { margin: 4px 0 8px 0; padding-left: 18px; }
-    li { margin-bottom: 4px; }
-    b { color: #ffffff; }
-    table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
-    th, td { border: 1px solid #393b40; padding: 5px 7px; text-align: left; }
-    th { background-color: #2b2d30; color: #bcbec4; }
-    .ok { color: #66bb6a; font-weight: 600; }
-    .warn { color: #ffa726; font-weight: 600; }
-    .bad { color: #ef5350; font-weight: 600; }
-</style>
-
+STATS_GUIDE_BODY = """
 <h3>1. Batch Quality</h3>
 <ul>
     <li><b>Yield (%)</b> — Percentage of units within limits. Measures pass rate, not safety margin.</li>
@@ -79,6 +66,28 @@ STATS_GUIDE_HTML = """
 """
 
 
+def _buildStatsGuideHtml() -> str:
+    c = ThemeManager.instance().colors()
+    strongCol = '#111827' if c.mode == 'light' else '#ffffff'
+    thBg = c.summaryBg
+    return f"""
+<style>
+    body {{ color: {c.text}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 1.45; }}
+    h3 {{ color: {c.blue}; margin: 12px 0 6px 0; border-bottom: 1px solid {c.border}; padding-bottom: 3px; }}
+    ul {{ margin: 4px 0 8px 0; padding-left: 18px; }}
+    li {{ margin-bottom: 4px; }}
+    b {{ color: {strongCol}; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }}
+    th, td {{ border: 1px solid {c.border}; padding: 5px 7px; text-align: left; }}
+    th {{ background-color: {thBg}; color: {c.text}; }}
+    .ok {{ color: {c.ok}; font-weight: 600; }}
+    .warn {{ color: {c.warn}; font-weight: 600; }}
+    .bad {{ color: {c.bad}; font-weight: 600; }}
+</style>
+{STATS_GUIDE_BODY}
+"""
+
+
 class StatsGuideDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,12 +98,9 @@ class StatsGuideDialog(QDialog):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        browser = QTextBrowser()
-        browser.setOpenExternalLinks(False)
-        browser.setHtml(STATS_GUIDE_HTML)
-        browser.setStyleSheet(
-            'QTextBrowser { background-color: #26282e; border: 1px solid #393b40; border-radius: 6px; padding: 6px; }'
-        )
+        self._browser = QTextBrowser()
+        self._browser.setOpenExternalLinks(False)
+        self._applyTheme()
 
         closeRow = QHBoxLayout()
         closeRow.addStretch(1)
@@ -103,8 +109,25 @@ class StatsGuideDialog(QDialog):
         closeBtn.clicked.connect(self.accept)
         closeRow.addWidget(closeBtn)
 
-        layout.addWidget(browser, 1)
+        layout.addWidget(self._browser, 1)
         layout.addLayout(closeRow)
+
+        ThemeManager.instance().themeChanged.connect(self._applyTheme)
+
+    def _applyTheme(self, *_):
+        c = ThemeManager.instance().colors()
+        self._browser.setStyleSheet(
+            f'QTextBrowser {{ background-color: {c.surfaceBg}; border: 1px solid {c.border}; '
+            f'border-radius: 6px; padding: 6px; }}'
+        )
+        self._browser.setHtml(_buildStatsGuideHtml())
+
+    def closeEvent(self, event):
+        try:
+            ThemeManager.instance().themeChanged.disconnect(self._applyTheme)
+        except (TypeError, RuntimeError):
+            pass
+        super().closeEvent(event)
 
 
 class StatsPanel(QWidget):
@@ -147,14 +170,13 @@ class StatsPanel(QWidget):
         topRow = QHBoxLayout()
         topRow.setContentsMargins(0, 0, 0, 0)
         hintLabel = QLabel('Hover any metric for details')
-        hintLabel.setStyleSheet('color: #7c8089; font-size: 10px;')
+        hintLabel.setProperty('muted', True)
+        hintLabel.setStyleSheet('font-size: 10px;')
 
         self.helpButton = QPushButton('? Guide')
         self.helpButton.setCursor(Qt.CursorShape.PointingHandCursor)
         self.helpButton.setToolTip('Open Process Statistics & Diagnostics Guide')
-        self.helpButton.setStyleSheet(
-            'QPushButton { padding: 1px 7px; font-size: 10px; border-radius: 4px; color: #bcbec4; }'
-        )
+        self.helpButton.setStyleSheet('QPushButton { padding: 1px 7px; font-size: 10px; min-height: 16px; }')
         self.helpButton.clicked.connect(self._openGuideDialog)
 
         topRow.addWidget(hintLabel)
@@ -197,7 +219,12 @@ class StatsPanel(QWidget):
         self._guideDialog.raise_()
         self._guideDialog.activateWindow()
 
-    def updateStats(self, stats:dict[str, str], statuses:dict[str, str]|None=None, tooltips:dict[str, str]|None=None):
+    def updateStats(
+        self,
+        stats: dict[str, str],
+        statuses: dict[str, str] | None = None,
+        tooltips: dict[str, str] | None = None,
+    ):
         statuses = statuses or {}
         tooltips = tooltips or {}
 

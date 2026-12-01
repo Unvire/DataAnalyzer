@@ -7,10 +7,12 @@ from typing import Callable
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 from PySide6.QtCore import QSize, QUrl
-from PySide6.QtGui import QColor, QGuiApplication, QImage
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
+
+from src.ui.themeManager import ThemeManager
 
 
 class _PlotlyWebEnginePage(QWebEnginePage):
@@ -32,17 +34,22 @@ class PlotlyView(QWidget):
     _CACHE_DIR = os.path.join(tempfile.gettempdir(), 'data_analyzer_v2_plotly')
     _PLOTLY_JS_FILENAME = 'plotly.min.js'
 
-    def __init__(self, parent=None, enablePointCard:bool=True):
+    def __init__(self, parent=None, enablePointCard: bool = True):
         super().__init__(parent)
         self._htmlPath = os.path.join(self._CACHE_DIR, f'chart_{id(self)}.html')
         self._shellReady = False
-        self._pendingFigureJson: str | None = None
+        self._rawFigure: go.Figure | None = None
+        self._jsonCache: dict[str, str] = {}
+        self._themeDirty = False
+        self._renderPending = False
         self._pendingMessage: str | None = 'Load logs in order to display plot.'
         self._enablePointCard = enablePointCard
 
         self._ensurePlotlyJsCached()
         self._writeShellHtml()
         self._buildUi()
+
+        ThemeManager.instance().themeChanged.connect(self._onThemeChanged)
 
     def _buildUi(self):
         layout = QVBoxLayout(self)
@@ -51,7 +58,7 @@ class PlotlyView(QWidget):
         self.webView = QWebEngineView(self)
         self._webPage = _PlotlyWebEnginePage(self.webView)
         self.webView.setPage(self._webPage)
-        self._webPage.setBackgroundColor(QColor('#1e1f22'))
+        self._webPage.setBackgroundColor(ThemeManager.instance().colors().qcolor('plotPaperBg'))
 
         settings = self.webView.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
@@ -74,18 +81,53 @@ class PlotlyView(QWidget):
                 f.write(get_plotlyjs())
 
     def _writeShellHtml(self):
+        initialTheme = ThemeManager.instance().theme
         htmlContent = f"""<!DOCTYPE html>
-<html>
+<html data-theme="{initialTheme}">
 <head>
     <meta charset="utf-8" />
     <script src="{self._PLOTLY_JS_FILENAME}"></script>
     <style>
+        :root {{
+            --bg: #1e1f22;
+            --card-bg: #26282e;
+            --border: #43454a;
+            --divider: #35373c;
+            --text: #dfe1e5;
+            --muted: #9da0a8;
+            --accent: #3574f0;
+            --accent-hover: #4682f5;
+            --btn-bg: #2b2d30;
+            --btn-hover: #393b40;
+            --btn-hover-border: #5a5d64;
+            --sn-bg: #1e1f22;
+            --sn-text: #ffffff;
+            --close-hover: #ffffff;
+            --shadow: rgba(0, 0, 0, 0.45);
+        }}
+        html[data-theme="light"] {{
+            --bg: #ffffff;
+            --card-bg: #ffffff;
+            --border: #d0d7de;
+            --divider: #e5e7eb;
+            --text: #1f2328;
+            --muted: #57606a;
+            --accent: #2563eb;
+            --accent-hover: #1d4ed8;
+            --btn-bg: #f3f5f8;
+            --btn-hover: #e5eaf0;
+            --btn-hover-border: #94a3b8;
+            --sn-bg: #eff6ff;
+            --sn-text: #1d4ed8;
+            --close-hover: #111827;
+            --shadow: rgba(15, 23, 42, 0.18);
+        }}
         html, body {{
             margin: 0;
             padding: 0;
             width: 100%;
             height: 100%;
-            background-color: #1e1f22;
+            background-color: var(--bg);
             overflow: hidden;
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
         }}
@@ -100,7 +142,7 @@ class PlotlyView(QWidget):
             display: flex;
             align-items: center;
             justify-content: center;
-            color: #9da0a8;
+            color: var(--muted);
             font-size: 15px;
             text-align: center;
         }}
@@ -108,11 +150,11 @@ class PlotlyView(QWidget):
             display: none;
             position: absolute;
             z-index: 9999;
-            background-color: #26282e;
-            border: 1px solid #43454a;
+            background-color: var(--card-bg);
+            border: 1px solid var(--border);
             border-radius: 6px;
-            box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
-            color: #dfe1e5;
+            box-shadow: 0 4px 18px var(--shadow);
+            color: var(--text);
             width: 295px;
             padding: 10px 12px;
             font-size: 12px;
@@ -124,23 +166,23 @@ class PlotlyView(QWidget):
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-bottom: 1px solid #35373c;
+            border-bottom: 1px solid var(--divider);
             padding-bottom: 6px;
             margin-bottom: 8px;
             font-weight: 600;
-            color: #3574f0;
+            color: var(--accent);
         }}
         #point-card-close {{
             background: none;
             border: none;
-            color: #9da0a8;
+            color: var(--muted);
             font-size: 16px;
             cursor: pointer;
             padding: 0 4px;
             line-height: 1;
         }}
         #point-card-close:hover {{
-            color: #ffffff;
+            color: var(--close-hover);
         }}
         .info-row {{
             display: flex;
@@ -149,22 +191,22 @@ class PlotlyView(QWidget):
             line-height: 1.4;
         }}
         .info-key {{
-            color: #9da0a8;
+            color: var(--muted);
             font-weight: 500;
         }}
         .info-val {{
-            color: #dfe1e5;
+            color: var(--text);
             font-family: 'Consolas', monospace;
             text-align: right;
             user-select: text !important;
             -webkit-user-select: text !important;
         }}
         .sn-highlight {{
-            color: #ffffff;
-            background: #1e1f22;
+            color: var(--sn-text);
+            background: var(--sn-bg);
             padding: 2px 5px;
             border-radius: 3px;
-            border: 1px solid #35373c;
+            border: 1px solid var(--divider);
             font-weight: bold;
         }}
         #point-card-actions {{
@@ -172,30 +214,31 @@ class PlotlyView(QWidget):
             gap: 6px;
             margin-top: 10px;
             padding-top: 8px;
-            border-top: 1px solid #35373c;
+            border-top: 1px solid var(--divider);
         }}
         .card-btn {{
             flex: 1;
-            background-color: #2b2d30;
-            border: 1px solid #43454a;
+            background-color: var(--btn-bg);
+            border: 1px solid var(--border);
             border-radius: 4px;
-            color: #dfe1e5;
+            color: var(--text);
             padding: 5px 8px;
             font-size: 11px;
             cursor: pointer;
             text-align: center;
         }}
         .card-btn:hover {{
-            background-color: #393b40;
-            border-color: #5a5d64;
+            background-color: var(--btn-hover);
+            border-color: var(--btn-hover-border);
         }}
         .card-btn-accent {{
-            background-color: #3574f0;
-            border-color: #3574f0;
+            background-color: var(--accent);
+            border-color: var(--accent);
             color: #ffffff;
         }}
         .card-btn-accent:hover {{
-            background-color: #4682f5;
+            background-color: var(--accent-hover);
+            border-color: var(--accent-hover);
         }}
     </style>
 </head>
@@ -235,7 +278,10 @@ class PlotlyView(QWidget):
             var currentLayoutXTitle = '';
             var enablePointCard = {'true' if self._enablePointCard else 'false'};
 
-            // Prevent mouse drags inside popup from panning/zooming the plot underneath
+            window.setTheme = function(mode) {{
+                document.documentElement.setAttribute('data-theme', mode === 'light' ? 'light' : 'dark');
+            }};
+
             card.addEventListener('mousedown', function(e) {{ e.stopPropagation(); }});
             card.addEventListener('click', function(e) {{ e.stopPropagation(); }});
 
@@ -289,7 +335,6 @@ class PlotlyView(QWidget):
 
             function handlePointClick(data) {{
                 if (!enablePointCard || !data || !data.points || data.points.length === 0) return;
-                if (!data || !data.points || data.points.length === 0) return;
                 var pt = data.points[0];
 
                 if (pt.data && (pt.data.name === 'LSL' || pt.data.name === 'USL')) return;
@@ -436,15 +481,60 @@ class PlotlyView(QWidget):
         if not ok:
             return
         self._shellReady = True
-        if self._pendingFigureJson is not None:
-            figJson = self._pendingFigureJson
-            self._pendingFigureJson = None
-            self._pendingMessage = None
-            self._runRenderPlot(figJson)
+        self._applyThemeJs(ThemeManager.instance().theme)
+        self._themeDirty = False
+
+        if self._rawFigure is not None:
+            if self.isVisible():
+                self._renderCurrentFigure()
+            else:
+                self._renderPending = True
         elif self._pendingMessage is not None:
             msg = self._pendingMessage
             self._pendingMessage = None
             self._runShowMessage(msg)
+
+    def _applyThemeJs(self, mode: str):
+        self.webView.page().runJavaScript(f'window.setTheme({json.dumps(mode)});')
+
+    def _onThemeChanged(self, mode: str):
+        self._webPage.setBackgroundColor(ThemeManager.instance().colors().qcolor('plotPaperBg'))
+        if not self._shellReady:
+            return
+        if not self.isVisible():
+            self._themeDirty = True
+            return
+        self._themeDirty = False
+        self._applyThemeJs(mode)
+        if self._rawFigure is not None:
+            self._renderCurrentFigure()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._shellReady:
+            return
+        if self._themeDirty:
+            self._themeDirty = False
+            self._applyThemeJs(ThemeManager.instance().theme)
+            if self._rawFigure is not None:
+                self._renderCurrentFigure()
+                return
+        if self._renderPending and self._rawFigure is not None:
+            self._renderCurrentFigure()
+
+    def _renderCurrentFigure(self):
+        if self._rawFigure is None:
+            return
+        self._renderPending = False
+        mode = ThemeManager.instance().theme
+        if self._themeDirty:
+            self._themeDirty = False
+            self._applyThemeJs(mode)
+        figJson = self._jsonCache.get(mode)
+        if figJson is None:
+            figJson = ThemeManager.instance().styleFigureToJson(self._rawFigure, mode=mode)
+            self._jsonCache[mode] = figJson
+        self._runRenderPlot(figJson)
 
     def _runRenderPlot(self, figJson: str):
         safeJson = figJson.replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
@@ -454,12 +544,22 @@ class PlotlyView(QWidget):
         self.webView.page().runJavaScript(f'window.showMessage({json.dumps(message)});')
 
     def setFigure(self, fig: go.Figure):
-        figJson = fig.to_json()
-        if not self._shellReady:
-            self._pendingFigureJson = figJson
-            self._pendingMessage = None
+        self._rawFigure = fig
+        self._jsonCache.clear()
+        self._pendingMessage = None
+        if not self._shellReady or not self.isVisible():
+            self._renderPending = True
             return
-        self._runRenderPlot(figJson)
+        self._renderCurrentFigure()
+
+    def showMessage(self, message: str):
+        self._rawFigure = None
+        self._jsonCache.clear()
+        self._renderPending = False
+        if not self._shellReady:
+            self._pendingMessage = message
+            return
+        self._runShowMessage(message)
 
     def copyPlotToClipboard(self, onDone: Callable[[bool], None] | None = None):
         jsScript = """
@@ -494,14 +594,11 @@ class PlotlyView(QWidget):
 
         self.webView.page().runJavaScript(jsScript, handleResult)
 
-    def showMessage(self, message: str):
-        if not self._shellReady:
-            self._pendingMessage = message
-            self._pendingFigureJson = None
-            return
-        self._runShowMessage(message)
-
     def cleanup(self):
+        try:
+            ThemeManager.instance().themeChanged.disconnect(self._onThemeChanged)
+        except (TypeError, RuntimeError):
+            pass
         if os.path.exists(self._htmlPath):
             try:
                 os.remove(self._htmlPath)

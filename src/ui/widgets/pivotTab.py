@@ -14,26 +14,20 @@ from PySide6.QtWidgets import (
 from src.limitSets import splitTestByLimitSets
 from src.measurementEngine import MeasurementEngine
 from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult, naturalSortKey
+from src.ui.themeManager import ThemeManager
 from src.ui.widgets.exportActionsBar import ExportActionsBar
 from src.ui.widgets.plotlyView import PlotlyView
 from src.ui.widgets.statsPanel import StatsGuideDialog
 
 
 class PivotTableModel(QAbstractTableModel):
-    COLOR_OK = QColor('#66bb6a')
-    COLOR_WARN = QColor('#ffa726')
-    COLOR_BAD = QColor('#ef5350')
-    COLOR_BLUE = QColor('#4c8dff')
-    COLOR_MUTED = QColor('#7c8089')
-    SUMMARY_BG = QColor('#2d3038')
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._result: PivotMatrixResult | None = None
         self._df = pd.DataFrame()
         self._lowNThreshold = 0
 
-    def setResult(self, result:PivotMatrixResult|None):
+    def setResult(self, result: PivotMatrixResult | None):
         self.beginResetModel()
         self._result = result
         if result is not None and not result.pivotDf.empty:
@@ -61,26 +55,26 @@ class PivotTableModel(QAbstractTableModel):
             return 0
         return len(self._df.columns)
 
-    def headerData(self, section:int, orientation:Qt.Orientation, role:int=Qt.ItemDataRole.DisplayRole):
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self._df.columns):
             colName = str(self._df.columns[section])
             if role == Qt.ItemDataRole.DisplayRole:
                 if self._result and 1 <= section <= len(self._result.shortColLabels):
                     return self._result.shortColLabels[section - 1]
                 return colName
-            
+
             if role == Qt.ItemDataRole.ToolTipRole:
                 if self._result and 1 <= section <= len(self._result.colLabels):
                     totalColN = int(np.sum(self._result.countMatrix[:, section - 1]))
                     return f'{colName}\nTotal samples across sites: {totalColN:,}'
                 return colName
-            
+
         elif orientation == Qt.Orientation.Vertical and role == Qt.ItemDataRole.DisplayRole:
             return str(section + 1)
-        
+
         return None
 
-    def data(self, index:QModelIndex, role:int=Qt.ItemDataRole.DisplayRole):
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or self._result is None or self._df.empty:
             return None
 
@@ -105,7 +99,7 @@ class PivotTableModel(QAbstractTableModel):
             return font
 
         if role == Qt.ItemDataRole.BackgroundRole and (isSummaryRow or isSummaryCol):
-            return self.SUMMARY_BG
+            return ThemeManager.instance().colors().qcolor('summaryBg')
 
         if col == 0:
             if role == Qt.ItemDataRole.DisplayRole:
@@ -122,16 +116,16 @@ class PivotTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if isMasked:
                 return f'— (n={cellCnt})'
-            
+
             try:
                 num = float(rawVal)
             except (TypeError, ValueError):
                 return '—'
-            
+
             formatted = PivotAnalyzer.formatMetricValue(num, self._result.metricName, self._result.unitPrefix)
             if isLowN and formatted != '—':
                 return f'{formatted} (n={cellCnt})'
-            
+
             return formatted
 
         if role == Qt.ItemDataRole.ToolTipRole and 1 <= col <= len(self._result.colLabels):
@@ -158,57 +152,58 @@ class PivotTableModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.ForegroundRole:
             if isMasked:
-                return self.COLOR_MUTED
-            
+                return ThemeManager.instance().colors().qcolor('mutedText')
+
             try:
                 num = float(rawVal)
             except (TypeError, ValueError):
                 return None
-            
+
             return self._getCellColor(num, self._result.metricName)
 
         return None
 
-    def getTestNameAtColumn(self, col:int) -> str:
+    def getTestNameAtColumn(self, col: int) -> str:
         if self._result is None or col < 1 or col > len(self._result.colLabels):
             return ''
         return self._result.colLabels[col - 1]
 
     @classmethod
-    def _getCellColor(cls, val:float, metric:str) -> QColor|None:
+    def _getCellColor(cls, val: float, metric: str) -> QColor | None:
         if not np.isfinite(val):
             return None
 
+        colors = ThemeManager.instance().colors()
+
         if metric == 'Fails':
-            return cls.COLOR_BAD if val > 0 else cls.COLOR_OK
-        
+            return colors.qcolor('bad' if val > 0 else 'ok')
+
         if metric == 'Yield (%)':
             if val >= 99.5:
-                return cls.COLOR_OK
-            return cls.COLOR_WARN if val >= 98.0 else cls.COLOR_BAD
-        
+                return colors.qcolor('ok')
+            return colors.qcolor('warn' if val >= 98.0 else 'bad')
+
         if metric == 'Ppk':
             if val >= 1.33:
-                return cls.COLOR_OK
-            return cls.COLOR_WARN if val >= 1.00 else cls.COLOR_BAD
-        
+                return colors.qcolor('ok')
+            return colors.qcolor('warn' if val >= 1.00 else 'bad')
+
         if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
             absV = abs(val)
             if absV >= 25.0:
-                return cls.COLOR_BAD if val > 0 else cls.COLOR_BLUE
+                return colors.qcolor('bad' if val > 0 else 'blue')
             if absV >= 10.0:
-                return cls.COLOR_WARN
+                return colors.qcolor('warn')
             return None
-        
+
         if metric == 'Dev. vs Group (Z-score)':
             absV = abs(val)
             if absV >= 2.0:
-                return cls.COLOR_BAD if val > 0 else cls.COLOR_BLUE
-            
+                return colors.qcolor('bad' if val > 0 else 'blue')
             if absV >= 1.2:
-                return cls.COLOR_WARN
-            
+                return colors.qcolor('warn')
             return None
+
         return None
 
 
@@ -247,6 +242,8 @@ class PivotTab(QWidget):
         self._buildUi()
         self._bindEvents()
         self._setControlsEnabled(False)
+
+        ThemeManager.instance().themeChanged.connect(self._onThemeChanged)
 
     def _buildUi(self):
         layout = QVBoxLayout(self)
@@ -316,7 +313,8 @@ class PivotTab(QWidget):
         btnRow.addWidget(self.uncheckAllButton, 1)
 
         self.selectionInfoLabel = QLabel('Selected: 0 / 0')
-        self.selectionInfoLabel.setStyleSheet('color: #9da0a8; font-size: 11px;')
+        self.selectionInfoLabel.setProperty('muted', True)
+        self.selectionInfoLabel.setStyleSheet('font-size: 11px;')
         self.selectionInfoLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.testListWidget = QListWidget()
@@ -346,17 +344,11 @@ class PivotTab(QWidget):
             'Heatmap: Variant × Test',
             'Overlay Comparison',
         ])
+        self.viewModeCombo.setProperty('primary', True)
         self.viewModeCombo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.viewModeCombo.setMinimumContentsLength(14)
-        self.viewModeCombo.setStyleSheet("""
-            QComboBox {
-                font-weight: 600;
-                border: 1px solid #3574f0;
-                padding: 4px 8px;
-            }
-        """)
 
         self.metricLabel = QLabel('Metric:')
         self.metricCombo = QComboBox()
@@ -450,7 +442,8 @@ class PivotTab(QWidget):
         tableLayout.setSpacing(4)
 
         self.tableInfoLabel = QLabel('Double-click any test cell to open it on Plots tab (All sites)')
-        self.tableInfoLabel.setStyleSheet('color: #9da0a8; font-size: 11px;')
+        self.tableInfoLabel.setProperty('muted', True)
+        self.tableInfoLabel.setStyleSheet('font-size: 11px;')
         self.tableInfoLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.tableModel = PivotTableModel()
@@ -504,7 +497,15 @@ class PivotTab(QWidget):
         self.exportBar.exportCsvClicked.connect(self._onExportCsvClicked)
         self.exportBar.generateReportClicked.connect(self.generateReportRequested.emit)
 
-    def setMeasurements(self, measurements:dict[str, pd.DataFrame], isTabActive:bool=True, resetSelection:bool=False):
+    def _onThemeChanged(self, *_):
+        self.tableView.viewport().update()
+
+    def setMeasurements(
+        self,
+        measurements: dict[str, pd.DataFrame],
+        isTabActive: bool = True,
+        resetSelection: bool = False,
+    ):
         self._rawMeasurements = measurements
         self._splitMeasurements = {}
         self._splitSources = {}
@@ -527,7 +528,7 @@ class PivotTab(QWidget):
     def refreshIfNeeded(self):
         if not self._isDirty or not self._rawMeasurements:
             return
-        
+
         self._isDirty = False
         self._rebuildActiveMeasurements()
         self._checkedTests.intersection_update(self._allTestNames)
@@ -572,7 +573,6 @@ class PivotTab(QWidget):
         if self.splitLimitsCheckBox.isChecked():
             self._ensureSplitCache()
             self._activeMeasurements = self._splitMeasurements
-
         else:
             self._activeMeasurements = self._rawMeasurements
 
@@ -608,7 +608,7 @@ class PivotTab(QWidget):
         self._updateOptionStates()
         self._recomputeView()
 
-    def _getOrderedTestNames(self, names:list[str]) -> list[str]:
+    def _getOrderedTestNames(self, names: list[str]) -> list[str]:
         if self.naturalSortCheckBox.isChecked():
             return sorted(names, key=naturalSortKey)
         return list(names)
@@ -624,7 +624,7 @@ class PivotTab(QWidget):
                 compiled = re.compile(patternText, re.IGNORECASE)
                 self.patternEdit.setStyleSheet('')
             except re.error:
-                self.patternEdit.setStyleSheet('border: 1px solid #d9534f;')
+                self.patternEdit.setStyleSheet(f'border: 1px solid {ThemeManager.instance().colors().bad};')
                 return
         else:
             self.patternEdit.setStyleSheet('')
@@ -670,7 +670,7 @@ class PivotTab(QWidget):
         if self._checkedTests:
             self._recomputeView()
 
-    def _onTestItemChanged(self, item:QListWidgetItem):
+    def _onTestItemChanged(self, item: QListWidgetItem):
         testName = item.data(Qt.ItemDataRole.UserRole)
         if not testName:
             return
@@ -802,8 +802,16 @@ class PivotTab(QWidget):
         limitsMode = 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText()
         minSamples = int(self.minSamplesCombo.currentText())
 
-        result = self._analyzer.analyzeMatrix(measurements=self._activeMeasurements, selectedTests=selectedTests, metric=metric,
-            limitsMode=limitsMode, minSamples=minSamples, splitMultiLimits=False, rowMode=rowMode, variant=variant)
+        result = self._analyzer.analyzeMatrix(
+            measurements=self._activeMeasurements,
+            selectedTests=selectedTests,
+            metric=metric,
+            limitsMode=limitsMode,
+            minSamples=minSamples,
+            splitMultiLimits=False,
+            rowMode=rowMode,
+            variant=variant,
+        )
         self._lastResult = result
 
         if result.warningMessage:
@@ -821,9 +829,14 @@ class PivotTab(QWidget):
         self.exportBar.generateReportButton.setEnabled(hasTable)
 
         if 'Overlay' in viewMode:
-            fig = self._analyzer.createOverlayFigure(measurements=self._activeMeasurements, selectedTests=selectedTests, limitsMode=limitsMode,
-                colorBy=self.colorByCombo.currentText(), splitMultiLimits=False, variant=variant)
-            
+            fig = self._analyzer.createOverlayFigure(
+                measurements=self._activeMeasurements,
+                selectedTests=selectedTests,
+                limitsMode=limitsMode,
+                colorBy=self.colorByCombo.currentText(),
+                splitMultiLimits=False,
+                variant=variant,
+            )
         else:
             fig = self._analyzer.createHeatmapFigure(result)
 
@@ -841,17 +854,19 @@ class PivotTab(QWidget):
         colCount = self.tableModel.columnCount()
         if colCount == 0:
             return
+        
+        header.setResizeContentsPrecision(50)
         for col in range(colCount):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
 
     def _onTableDoubleClicked(self, index: QModelIndex):
         if not index.isValid():
             return
-        
+
         displayName = self.tableModel.getTestNameAtColumn(index.column())
         if not displayName:
             return
-        
+
         if self.splitLimitsCheckBox.isChecked() and displayName in self._splitSources:
             origName, limitKey = self._splitSources[displayName]
             self.testActivated.emit(origName, limitKey)
@@ -953,6 +968,10 @@ class PivotTab(QWidget):
         self.plotView.showMessage('Data cleared.')
 
     def cleanup(self):
+        try:
+            ThemeManager.instance().themeChanged.disconnect(self._onThemeChanged)
+        except (TypeError, RuntimeError):
+            pass
         self.plotView.cleanup()
 
     def _updateVariantOptions(self, variants: list[str]):
@@ -977,23 +996,23 @@ class PivotTab(QWidget):
     def _getSelectedVariant(self) -> str:
         data = self.variantCombo.currentData()
         return str(data) if data else (self.variantCombo.currentText() or 'All variants')
-    
+
     @staticmethod
-    def _collectAllVariants(measurements:dict[str, pd.DataFrame]) -> list[str]:
+    def _collectAllVariants(measurements: dict[str, pd.DataFrame]) -> list[str]:
         variants: set[str] = set()
         for df in measurements.values():
             if df is not None and not df.empty and 'Variant' in df.columns:
                 variants.update(df['Variant'].dropna().astype(str).unique().tolist())
         return sorted(variants, key=naturalSortKey)
 
-    def getReportContext(self) -> dict|None:
+    def getReportContext(self) -> dict | None:
         selectedTests = self._getOrderedSelectedTests()
         if not self._rawMeasurements or not selectedTests:
             return None
-        
+
         if self._lastResult is not None and self._lastResult.warningMessage:
             return None
-        
+
         viewMode = self.viewModeCombo.currentText()
         return {
             'activeMeasurements': self._activeMeasurements,
@@ -1003,6 +1022,7 @@ class PivotTab(QWidget):
             'overlayColorBy': self.colorByCombo.currentText(),
             'rowMode': 'Variant' if 'Variant' in viewMode else 'Site',
             'variant': self._getSelectedVariant(),
+            'variantDisplay': self.variantCombo.currentText(),
             'limitsMode': 'Newest' if self.splitLimitsCheckBox.isChecked() else self.limitsCombo.currentText(),
             'minSamples': int(self.minSamplesCombo.currentText()),
             'splitMultiLimits': self.splitLimitsCheckBox.isChecked(),
