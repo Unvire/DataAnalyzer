@@ -130,7 +130,7 @@ def test_buildPlotsReport_msaInLimitsAndSnTable(sampleMeasurements):
     builtSn = builder.buildPlotsReport(sampleMeasurements, cfgSn, includePdfHtml=False)
     assert 'SN1010' in builtSn.htmlInteractive
     assert 'SN1055' in builtSn.htmlInteractive
-    assert 'Serial Number Measurements (2 rows)' in builtSn.htmlInteractive
+    assert 'Tracked Serial Numbers (2 matching row(s))' in builtSn.htmlInteractive
     assert 'FAIL' in builtSn.htmlInteractive
 
 
