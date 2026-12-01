@@ -1,16 +1,8 @@
 import plotly.graph_objects as go
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from src.ui.themeManager import ThemeManager, applyLightThemeToDesktopFigure
 
-
-@pytest.fixture(scope='module')
-def qtApp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
 
 
 def test_themeManager_togglesAndEmitsSignal(qtApp):

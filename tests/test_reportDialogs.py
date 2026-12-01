@@ -1,17 +1,8 @@
 import pandas as pd
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
 from src.yieldParetoAnalyzer import YieldParetoAnalyzer
-
-
-@pytest.fixture(scope='module')
-def qtApp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
 
 
 @pytest.fixture

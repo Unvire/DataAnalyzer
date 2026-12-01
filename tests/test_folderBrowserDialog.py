@@ -1,15 +1,7 @@
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from src.ui.widgets.folderBrowserDialog import FolderBrowserDialog
 
-
-@pytest.fixture(scope='module')
-def qtApp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
 
 
 def test_folderBrowserDialog_countsMatchingFilesAndSubfolders(qtApp, tmp_path):

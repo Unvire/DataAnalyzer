@@ -1,18 +1,10 @@
 import numpy as np
 import pandas as pd
 import pytest
-from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtCore import Qt
 
 from src.ui.widgets.yieldParetoTab import YieldSummaryTableModel
 from src.yieldParetoAnalyzer import YieldParetoAnalyzer
-
-
-@pytest.fixture(scope='module')
-def qtCoreApp():
-    app = QCoreApplication.instance()
-    if app is None:
-        app = QCoreApplication([])
-    return app
 
 
 @pytest.fixture
