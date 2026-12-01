@@ -38,13 +38,164 @@ LIGHT_PALETTE_MAP = {
     '#1e1f22': LIGHT_PAPER_BG,
 }
 
+_HEATMAP_COLOR_MAP = {
+    '#2b2d30': '#f1f5f9',
+    '#1e88e5': '#2563eb',
+    '#4c8dff': '#93c5fd',
+    '#ffa726': '#fdba74',
+    '#ef5350': '#dc2626',
+    '#66bb6a': '#22c55e',
+}
 
-def _remapColor(color: Any) -> Any:
+
+def remapColor(color: Any) -> Any:
     if isinstance(color, str):
         return LIGHT_PALETTE_MAP.get(color.strip().lower(), color)
     if isinstance(color, (list, tuple)):
-        return [_remapColor(c) for c in color]
+        return [remapColor(c) for c in color]
     return color
+
+
+def remapHeatmapColorscale(cs: Any) -> Any:
+    if not isinstance(cs, (list, tuple)):
+        return cs
+    updated = []
+    for stop in cs:
+        if isinstance(stop, (list, tuple)) and len(stop) == 2:
+            pos, col = stop
+            colLow = str(col).strip().lower()
+            updated.append([pos, _HEATMAP_COLOR_MAP.get(colLow, col)])
+        else:
+            updated.append(stop)
+    return updated
+
+
+def restyleHeatmapText(textVal: Any) -> Any:
+    if not isinstance(textVal, (list, tuple)):
+        return textVal
+    return [
+        [
+            cell.replace('rgba(255,255,255,0.75)', 'rgba(17,24,39,0.72)').replace('#8b8f99', '#6b7280')
+            if isinstance(cell, str) else cell
+            for cell in row
+        ]
+        if isinstance(row, (list, tuple)) else row
+        for row in textVal
+    ]
+
+
+def _restyleTraceForLight(traceDict: dict[str, Any], *, copyContainers: bool = False) -> dict[str, Any]:
+    t = dict(traceDict) if copyContainers else traceDict
+    tType = str(t.get('type', 'scatter')).lower()
+
+    if tType == 'heatmap':
+        if 'colorscale' in t:
+            t['colorscale'] = remapHeatmapColorscale(t['colorscale'])
+
+        tf = dict(t.get('textfont') or {})
+        tf['color'] = '#111827'
+        t['textfont'] = tf
+
+        if 'text' in t and t['text'] is not None:
+            t['text'] = restyleHeatmapText(t['text'])
+
+        if isinstance(t.get('colorbar'), dict):
+            cb = copy.deepcopy(t['colorbar']) if copyContainers else t['colorbar']
+            if isinstance(cb.get('title'), dict):
+                cb['title'].setdefault('font', {})['color'] = LIGHT_TEXT
+            cb.setdefault('tickfont', {})['color'] = LIGHT_TEXT
+            t['colorbar'] = cb
+        return t
+
+    if isinstance(t.get('marker'), dict):
+        m = dict(t['marker']) if copyContainers else t['marker']
+        mColor = m.get('color')
+        if isinstance(mColor, str) and mColor.strip().lower() in ('#ffd600', '#ffe600'):
+            m['color'] = '#f59e0b'
+            if m.get('symbol') == 'circle-open':
+                ml = dict(m.get('line') or {})
+                ml['color'] = '#d97706'
+                m['line'] = ml
+            else:
+                m['line'] = {'color': '#111827', 'width': 1.1}
+        elif mColor is not None:
+            m['color'] = remapColor(mColor)
+
+        if isinstance(m.get('line'), dict) and 'color' in m['line']:
+            ml = dict(m['line']) if copyContainers else m['line']
+            ml['color'] = remapColor(ml['color'])
+            m['line'] = ml
+        t['marker'] = m
+
+    if isinstance(t.get('line'), dict) and 'color' in t['line']:
+        ln = dict(t['line']) if copyContainers else t['line']
+        ln['color'] = remapColor(ln['color'])
+        t['line'] = ln
+
+    if 'fillcolor' in t and t['fillcolor'] is not None:
+        t['fillcolor'] = remapColor(t['fillcolor'])
+
+    return t
+
+
+def _restyleAxis(axisDict: dict[str, Any]):
+    if not isinstance(axisDict, dict):
+        return
+    axisDict['gridcolor'] = LIGHT_GRID
+    axisDict['zerolinecolor'] = '#cbd5e1'
+    axisDict['linecolor'] = '#cbd5e1'
+    axisDict.setdefault('tickfont', {})['color'] = LIGHT_TEXT
+    title = axisDict.get('title')
+    if isinstance(title, dict):
+        title.setdefault('font', {})['color'] = LIGHT_TEXT
+
+
+def _restyleLayoutCommon(layout: dict[str, Any]):
+    layout['paper_bgcolor'] = LIGHT_PAPER_BG
+    layout['plot_bgcolor'] = LIGHT_PLOT_BG
+    layout.setdefault('font', {})['color'] = LIGHT_TEXT
+
+    for key, val in layout.items():
+        if (key.startswith('xaxis') or key.startswith('yaxis')) and isinstance(val, dict):
+            _restyleAxis(val)
+
+    for ann in layout.get('annotations') or []:
+        if isinstance(ann, dict):
+            annFont = ann.setdefault('font', {})
+            annFont['color'] = remapColor(annFont['color']) if 'color' in annFont else LIGHT_TEXT
+            if 'bgcolor' in ann and str(ann['bgcolor']).lower().startswith('rgba(38'):
+                ann['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
+            if 'bordercolor' in ann:
+                ann['bordercolor'] = remapColor(ann['bordercolor'])
+
+    for shp in layout.get('shapes') or []:
+        if isinstance(shp, dict):
+            sLine = shp.get('line')
+            if isinstance(sLine, dict) and 'color' in sLine:
+                sLine['color'] = remapColor(sLine['color'])
+
+
+def applyLightThemeToFigDict(rawFigDict: dict[str, Any]) -> dict[str, Any]:
+    """
+    Fast shallow-copy Light theme conversion for interactive desktop Plotly views.
+    Preserves scattergl, full data arrays (without copying them), and hover templates.
+    Never mutates rawFigDict.
+    """
+    newTraces = [_restyleTraceForLight(trace, copyContainers=True) for trace in rawFigDict.get('data', [])]
+    layout = copy.deepcopy(rawFigDict.get('layout') or {})
+    _restyleLayoutCommon(layout)
+
+    title = layout.get('title')
+    if isinstance(title, dict) and title.get('text'):
+        title.setdefault('font', {})['color'] = LIGHT_TITLE
+
+    legend = layout.get('legend')
+    if isinstance(legend, dict):
+        legend['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
+        legend['bordercolor'] = '#d1d5db'
+        legend.setdefault('font', {})['color'] = LIGHT_TEXT
+
+    return {'data': newTraces, 'layout': layout}
 
 
 def _isPlotlyBdataDict(obj: Any) -> bool:
@@ -85,7 +236,6 @@ def decimateMinMaxIndices(
     """
     Min-Max envelope decimation preserving visual extrema, endpoints,
     and 100% of indices flagged in preserveMask (e.g. out-of-limits fails).
-    Returns sorted unique integer indices.
     """
     n = len(yValues)
     if n <= maxPoints or maxPoints < 4:
@@ -156,13 +306,10 @@ def _applyDecimationToTrace(
     except (TypeError, ValueError):
         return traceDict
 
-    if yArr.ndim != 1:
+    if yArr.ndim != 1 or yArr.size <= maxPoints:
         return traceDict
 
     n = yArr.size
-    if n <= maxPoints:
-        return traceDict
-
     preserveMask = np.zeros(n, dtype=bool)
     if lslScaled is not None and np.isfinite(lslScaled):
         preserveMask |= np.isfinite(yArr) & (yArr < lslScaled)
@@ -196,67 +343,6 @@ def _applyDecimationToTrace(
     return traceDict
 
 
-def _restyleHeatmapTrace(traceDict: dict[str, Any]):
-    colorscale = traceDict.get('colorscale')
-    if isinstance(colorscale, list):
-        updated = []
-        for stop in colorscale:
-            if isinstance(stop, (list, tuple)) and len(stop) == 2:
-                pos, col = stop
-                colLow = str(col).strip().lower()
-                if colLow == '#2b2d30':
-                    updated.append([pos, '#f1f5f9'])
-                elif colLow == '#1e88e5':
-                    updated.append([pos, '#2563eb'])
-                elif colLow == '#4c8dff':
-                    updated.append([pos, '#93c5fd'])
-                elif colLow == '#ffa726':
-                    updated.append([pos, '#fdba74'])
-                elif colLow == '#ef5350':
-                    updated.append([pos, '#dc2626'])
-                elif colLow == '#66bb6a':
-                    updated.append([pos, '#22c55e'])
-                else:
-                    updated.append([pos, col])
-            else:
-                updated.append(stop)
-        traceDict['colorscale'] = updated
-
-    textfont = traceDict.setdefault('textfont', {})
-    textfont['color'] = '#111827'
-
-    textVal = traceDict.get('text')
-    if isinstance(textVal, list):
-        traceDict['text'] = [
-            [
-                cell.replace('rgba(255,255,255,0.75)', 'rgba(17,24,39,0.72)').replace('#8b8f99', '#6b7280')
-                if isinstance(cell, str) else cell
-                for cell in row
-            ]
-            if isinstance(row, list) else row
-            for row in textVal
-        ]
-
-    colorbar = traceDict.get('colorbar')
-    if isinstance(colorbar, dict):
-        if isinstance(colorbar.get('title'), dict):
-            colorbar['title'].setdefault('font', {})['color'] = LIGHT_TEXT
-        colorbar.setdefault('tickfont', {})['color'] = LIGHT_TEXT
-
-
-def _restyleAxis(axisDict: dict[str, Any]):
-    if not isinstance(axisDict, dict):
-        return
-    axisDict['gridcolor'] = LIGHT_GRID
-    axisDict['zerolinecolor'] = '#cbd5e1'
-    axisDict['linecolor'] = '#cbd5e1'
-    tickfont = axisDict.setdefault('tickfont', {})
-    tickfont['color'] = LIGHT_TEXT
-    title = axisDict.get('title')
-    if isinstance(title, dict):
-        title.setdefault('font', {})['color'] = LIGHT_TEXT
-
-
 def _estimateHorizontalLegendRows(
     traces: list[dict[str, Any]],
     layout: dict[str, Any],
@@ -278,7 +364,6 @@ def _estimateHorizontalLegendRows(
     if len(legendNames) == 1 and layout.get('showlegend') is not True:
         return 0
 
-    # Simulate Plotly's flowing horizontal row wrapping at 10px font
     availWidth = max(240.0, float(expectedWidthPx) - 36.0)
     rows = 1
     rowWidth = 0.0
@@ -414,19 +499,13 @@ def prepareFigureForReport(
 ) -> dict[str, Any]:
     """
     Converts a desktop dark-mode Plotly Figure into a lightweight, print-ready
-    Light-theme Plotly JSON dict:
-      - converts WebGL scattergl traces to vector SVG scatter (avoids 16-context Chromium limit),
-      - applies Min-Max decimation on large Sequence traces while keeping 100% of fails,
-      - adapts backgrounds, grids, fonts, legends, annotations, and heatmaps to Light theme,
-      - prevents title/legend overlap and excess vertical whitespace.
+    Light-theme Plotly JSON dict (vector SVG, Min-Max decimation, container-anchored legend).
     """
     figDict = copy.deepcopy(fig.to_plotly_json())
     traces = figDict.get('data', [])
 
     for trace in traces:
-        tType = str(trace.get('type', 'scatter')).lower()
-
-        if tType == 'scattergl':
+        if str(trace.get('type', 'scatter')).lower() == 'scattergl':
             trace['type'] = 'scatter'
 
         if maxPointsPerTrace > 0 and _isSequenceLikeTrace(trace):
@@ -437,24 +516,7 @@ def prepareFigureForReport(
                 uslScaled=uslScaled,
             )
 
-        if tType == 'heatmap':
-            _restyleHeatmapTrace(trace)
-        else:
-            marker = trace.get('marker')
-            if isinstance(marker, dict) and 'color' in marker:
-                origColor = marker['color']
-                if isinstance(origColor, str) and origColor.strip().lower() in ('#ffd600', '#ffe600'):
-                    marker['color'] = '#f59e0b'
-                    marker['line'] = dict(color='#111827', width=1.1)
-                else:
-                    marker['color'] = _remapColor(origColor)
-
-            line = trace.get('line')
-            if isinstance(line, dict) and 'color' in line:
-                line['color'] = _remapColor(line['color'])
-
-            if 'fillcolor' in trace:
-                trace['fillcolor'] = _remapColor(trace['fillcolor'])
+        _restyleTraceForLight(trace, copyContainers=False)
 
         if stripHoverData:
             trace.pop('customdata', None)
@@ -463,13 +525,9 @@ def prepareFigureForReport(
             trace['hoverinfo'] = 'skip'
 
     layout = figDict.setdefault('layout', {})
-    layout['paper_bgcolor'] = LIGHT_PAPER_BG
-    layout['plot_bgcolor'] = LIGHT_PLOT_BG
     layout['autosize'] = True
-
-    font = layout.setdefault('font', {})
-    font['color'] = LIGHT_TEXT
-    font.setdefault('family', 'Segoe UI, Arial, sans-serif')
+    layout.setdefault('font', {}).setdefault('family', 'Segoe UI, Arial, sans-serif')
+    _restyleLayoutCommon(layout)
 
     _fitHeaderAndLegendLayout(
         traces=traces,
@@ -477,27 +535,4 @@ def prepareFigureForReport(
         baseHeight=height,
         expectedWidthPx=expectedWidth,
     )
-
-    for key in list(layout.keys()):
-        if key.startswith('xaxis') or key.startswith('yaxis'):
-            _restyleAxis(layout[key])
-
-    for ann in layout.get('annotations', []) or []:
-        if isinstance(ann, dict):
-            annFont = ann.setdefault('font', {})
-            if 'color' in annFont:
-                annFont['color'] = _remapColor(annFont['color'])
-            else:
-                annFont['color'] = LIGHT_TEXT
-            if 'bgcolor' in ann and str(ann['bgcolor']).lower().startswith('rgba(38'):
-                ann['bgcolor'] = 'rgba(255, 255, 255, 0.90)'
-            if 'bordercolor' in ann:
-                ann['bordercolor'] = _remapColor(ann['bordercolor'])
-
-    for shape in layout.get('shapes', []) or []:
-        if isinstance(shape, dict):
-            sLine = shape.get('line')
-            if isinstance(sLine, dict) and 'color' in sLine:
-                sLine['color'] = _remapColor(sLine['color'])
-
     return figDict

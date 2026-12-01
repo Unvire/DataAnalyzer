@@ -1,4 +1,3 @@
-import copy
 from dataclasses import dataclass
 import json
 from typing import Any
@@ -17,6 +16,7 @@ from src.reportTheme import (
     LIGHT_TEXT,
     LIGHT_TITLE,
 )
+from src.reportTheme import applyLightThemeToFigDict
 
 
 @dataclass(frozen=True)
@@ -79,55 +79,6 @@ LIGHT_COLORS = ThemeColors(
     plotPaperBg='#ffffff',
     plotAreaBg='#fafbfc',
 )
-
-
-def _remapColor(color: Any) -> Any:
-    if isinstance(color, str):
-        return LIGHT_PALETTE_MAP.get(color.strip().lower(), color)
-    if isinstance(color, (list, tuple)):
-        return [_remapColor(c) for c in color]
-    return color
-
-
-def _remapHeatmapColorscale(cs: Any) -> Any:
-    if not isinstance(cs, (list, tuple)):
-        return cs
-    updated = []
-    for stop in cs:
-        if isinstance(stop, (list, tuple)) and len(stop) == 2:
-            pos, col = stop
-            colLow = str(col).strip().lower()
-            if colLow == '#2b2d30':
-                updated.append([pos, '#f1f5f9'])
-            elif colLow == '#1e88e5':
-                updated.append([pos, '#2563eb'])
-            elif colLow == '#4c8dff':
-                updated.append([pos, '#93c5fd'])
-            elif colLow == '#ffa726':
-                updated.append([pos, '#fdba74'])
-            elif colLow == '#ef5350':
-                updated.append([pos, '#dc2626'])
-            elif colLow == '#66bb6a':
-                updated.append([pos, '#22c55e'])
-            else:
-                updated.append([pos, col])
-        else:
-            updated.append(stop)
-    return updated
-
-
-def _restyleHeatmapText(textVal: Any) -> Any:
-    if not isinstance(textVal, (list, tuple)):
-        return textVal
-    return [
-        [
-            cell.replace('rgba(255,255,255,0.75)', 'rgba(17,24,39,0.72)').replace('#8b8f99', '#6b7280')
-            if isinstance(cell, str) else cell
-            for cell in row
-        ]
-        if isinstance(row, (list, tuple)) else row
-        for row in textVal
-    ]
 
 
 def buildPalette(mode: str) -> QPalette:
@@ -531,107 +482,9 @@ QLabel[kpiValue="true"][status="bad"] {{
 """
 
 
-def _applyLightThemeToFigDict(rawFigDict: dict[str, Any]) -> dict[str, Any]:
-    """
-    Fast shallow-copy Light theme conversion operating directly on Plotly's JSON
-    dict without copying data arrays (x/y/z/customdata) or running schema validation.
-    Never mutates the source figure.
-    """
-    newTraces: list[dict[str, Any]] = []
-    for trace in rawFigDict.get('data', []):
-        t = dict(trace)
-        tType = str(t.get('type', 'scatter')).lower()
-
-        if tType == 'heatmap':
-            if 'colorscale' in t:
-                t['colorscale'] = _remapHeatmapColorscale(t['colorscale'])
-
-            tf = dict(t.get('textfont') or {})
-            tf['color'] = '#111827'
-            t['textfont'] = tf
-
-            if 'text' in t and t['text'] is not None:
-                t['text'] = _restyleHeatmapText(t['text'])
-
-            if isinstance(t.get('colorbar'), dict):
-                cb = copy.deepcopy(t['colorbar'])
-                if isinstance(cb.get('title'), dict):
-                    cb['title'].setdefault('font', {})['color'] = LIGHT_TEXT
-                cb.setdefault('tickfont', {})['color'] = LIGHT_TEXT
-                t['colorbar'] = cb
-        else:
-            if isinstance(t.get('marker'), dict):
-                m = dict(t['marker'])
-                mColor = m.get('color')
-                if isinstance(mColor, str) and mColor.strip().lower() in ('#ffd600', '#ffe600'):
-                    m['color'] = '#f59e0b'
-                    m['line'] = {'color': '#111827', 'width': 1.1}
-                elif mColor is not None:
-                    m['color'] = _remapColor(mColor)
-
-                if isinstance(m.get('line'), dict) and 'color' in m['line']:
-                    ml = dict(m['line'])
-                    ml['color'] = _remapColor(ml['color'])
-                    m['line'] = ml
-                t['marker'] = m
-
-            if isinstance(t.get('line'), dict) and 'color' in t['line']:
-                ln = dict(t['line'])
-                ln['color'] = _remapColor(ln['color'])
-                t['line'] = ln
-
-            if 'fillcolor' in t and t['fillcolor'] is not None:
-                t['fillcolor'] = _remapColor(t['fillcolor'])
-
-        newTraces.append(t)
-
-    layout = copy.deepcopy(rawFigDict.get('layout') or {})
-    layout['paper_bgcolor'] = LIGHT_PAPER_BG
-    layout['plot_bgcolor'] = LIGHT_PLOT_BG
-
-    font = layout.setdefault('font', {})
-    font['color'] = LIGHT_TEXT
-
-    title = layout.get('title')
-    if isinstance(title, dict) and title.get('text'):
-        title.setdefault('font', {})['color'] = LIGHT_TITLE
-
-    legend = layout.get('legend')
-    if isinstance(legend, dict):
-        legend['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
-        legend['bordercolor'] = '#d1d5db'
-        legend.setdefault('font', {})['color'] = LIGHT_TEXT
-
-    for key, val in layout.items():
-        if (key.startswith('xaxis') or key.startswith('yaxis')) and isinstance(val, dict):
-            val['gridcolor'] = LIGHT_GRID
-            val['zerolinecolor'] = '#cbd5e1'
-            val['linecolor'] = '#cbd5e1'
-            val.setdefault('tickfont', {})['color'] = LIGHT_TEXT
-            if isinstance(val.get('title'), dict):
-                val['title'].setdefault('font', {})['color'] = LIGHT_TEXT
-
-    for ann in layout.get('annotations') or []:
-        if isinstance(ann, dict):
-            aFont = ann.setdefault('font', {})
-            aFont['color'] = _remapColor(aFont['color']) if 'color' in aFont else LIGHT_TEXT
-            if 'bgcolor' in ann and str(ann['bgcolor']).lower().startswith('rgba(38'):
-                ann['bgcolor'] = 'rgba(255, 255, 255, 0.92)'
-            if 'bordercolor' in ann:
-                ann['bordercolor'] = _remapColor(ann['bordercolor'])
-
-    for shp in layout.get('shapes') or []:
-        if isinstance(shp, dict):
-            sLine = shp.get('line')
-            if isinstance(sLine, dict) and 'color' in sLine:
-                sLine['color'] = _remapColor(sLine['color'])
-
-    return {'data': newTraces, 'layout': layout}
-
-
 def applyLightThemeToDesktopFigure(fig: go.Figure) -> go.Figure:
     """Returns a Light-mode copy of a desktop dark-mode Plotly Figure."""
-    return go.Figure(_applyLightThemeToFigDict(fig.to_plotly_json()))
+    return go.Figure(applyLightThemeToFigDict(fig.to_plotly_json()))
 
 
 class ThemeManager(QObject):
@@ -710,6 +563,6 @@ class ThemeManager(QObject):
     def styleFigureToJson(self, fig: go.Figure, mode: str | None = None) -> str:
         targetMode = mode or self._theme
         if targetMode == 'light':
-            figDict = _applyLightThemeToFigDict(fig.to_plotly_json())
+            figDict = applyLightThemeToFigDict(fig.to_plotly_json())
             return json.dumps(figDict, cls=PlotlyJSONEncoder, separators=(',', ':'))
         return fig.to_json()

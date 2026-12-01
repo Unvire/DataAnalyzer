@@ -658,7 +658,7 @@ class ProcessParameterCalculator:
 
         if metrics.yieldPct is not None:
             values['yield'] = f'{metrics.yieldPct:.2f}%'
-            statuses['yield'] = cls._gradeYield(metrics.yieldPct)
+            statuses['yield'] = cls.gradeYield(metrics.yieldPct)
             tooltips['yield'] = cls._mergeTooltip(
                 f'Pass: {metrics.validSamples - metrics.failTotal:,} / {metrics.validSamples:,}',
                 'yield',
@@ -671,7 +671,7 @@ class ProcessParameterCalculator:
 
             if metrics.dpmo is not None:
                 values['dpmo'] = cls._formatPpm(metrics.dpmo)
-                statuses['dpmo'] = cls._gradeDpmo(metrics.dpmo)
+                statuses['dpmo'] = cls.gradeDpmo(metrics.dpmo)
                 tooltips['dpmo'] = cls._mergeTooltip(f'Current: {metrics.dpmo:,.1f} PPM', 'dpmo')
                 
             if metrics.cxMean is not None and metrics.cyMean is not None:
@@ -693,7 +693,7 @@ class ProcessParameterCalculator:
 
         if metrics.dpmo is not None:
             values['dpmo'] = cls._formatPpm(metrics.dpmo)
-            statuses['dpmo'] = cls._gradeDpmo(metrics.dpmo)
+            statuses['dpmo'] = cls.gradeDpmo(metrics.dpmo)
             tooltips['dpmo'] = cls._mergeTooltip(f'Current: {metrics.dpmo:,.1f} PPM', 'dpmo')
 
         if metrics.lsl is not None:
@@ -734,12 +734,12 @@ class ProcessParameterCalculator:
         ):
             if val is not None:
                 values[key] = f'{val:.2f}'
-                statuses[key] = cls._gradeCapability(val)
+                statuses[key] = cls.gradeCapability(val)
                 tooltips[key] = cls._mergeTooltip(f'Current: {val:.3f}', key)
 
         if metrics.toleranceUtilizationPct is not None:
             values['tolUtil'] = f'{metrics.toleranceUtilizationPct:.1f}%'
-            statuses['tolUtil'] = cls._gradeTolUtilization(metrics.toleranceUtilizationPct)
+            statuses['tolUtil'] = cls.gradeTolUtilization(metrics.toleranceUtilizationPct)
             tooltips['tolUtil'] = cls._mergeTooltip(
                 f'Current: {metrics.toleranceUtilizationPct:.2f}% of tolerance window',
                 'tolUtil',
@@ -747,7 +747,7 @@ class ProcessParameterCalculator:
 
         if metrics.centeringOffsetPct is not None:
             values['centering'] = f'{metrics.centeringOffsetPct:+.1f}%'
-            statuses['centering'] = cls._gradeCentering(metrics.centeringOffsetPct)
+            statuses['centering'] = cls.gradeCentering(metrics.centeringOffsetPct)
             tooltips['centering'] = cls._mergeTooltip(
                 f'Current: {metrics.centeringOffsetPct:+.2f}% of half-tolerance',
                 'centering',
@@ -755,7 +755,7 @@ class ProcessParameterCalculator:
 
         if metrics.siteDeltaPct is not None:
             values['siteDelta'] = f'{metrics.siteDeltaPct:.1f}%'
-            statuses['siteDelta'] = cls._gradeSiteDelta(metrics.siteDeltaPct)
+            statuses['siteDelta'] = cls.gradeSiteDelta(metrics.siteDeltaPct)
             absStr = formatSiValue(metrics.siteDeltaAbs, precision=3) if metrics.siteDeltaAbs is not None else '—'
             tooltips['siteDelta'] = cls._mergeTooltip(
                 f'Max site mean shift: {absStr} ({metrics.siteDeltaPct:.2f}% of tolerance)\n'
@@ -791,7 +791,7 @@ class ProcessParameterCalculator:
         return f'{ppm:,.0f}'
 
     @staticmethod
-    def _gradeYield(yieldPct: float) -> str:
+    def gradeYield(yieldPct: float) -> str:
         if yieldPct >= 99.5:
             return 'ok'
         if yieldPct >= 98.0:
@@ -799,7 +799,7 @@ class ProcessParameterCalculator:
         return 'bad'
 
     @staticmethod
-    def _gradeDpmo(dpmo: float) -> str:
+    def gradeDpmo(dpmo: float) -> str:
         if dpmo == 0.0:
             return 'ok'
         if dpmo <= 5000.0:
@@ -807,7 +807,7 @@ class ProcessParameterCalculator:
         return 'bad'
 
     @staticmethod
-    def _gradeCapability(val: float) -> str:
+    def gradeCapability(val: float) -> str:
         if val >= 1.33:
             return 'ok'
         if val >= 1.00:
@@ -815,7 +815,7 @@ class ProcessParameterCalculator:
         return 'bad'
 
     @staticmethod
-    def _gradeTolUtilization(pct: float) -> str:
+    def gradeTolUtilization(pct: float) -> str:
         if pct <= 75.0:
             return 'ok'
         if pct <= 100.0:
@@ -823,7 +823,7 @@ class ProcessParameterCalculator:
         return 'bad'
 
     @staticmethod
-    def _gradeCentering(offsetPct: float) -> str:
+    def gradeCentering(offsetPct: float) -> str:
         absOff = abs(offsetPct)
         if absOff <= 25.0:
             return 'ok'
@@ -832,9 +832,37 @@ class ProcessParameterCalculator:
         return 'bad'
 
     @staticmethod
-    def _gradeSiteDelta(deltaPct: float) -> str:
+    def gradeSiteDelta(deltaPct: float) -> str:
         if deltaPct <= 10.0:
             return 'ok'
         if deltaPct <= 25.0:
             return 'warn'
         return 'bad'
+
+    @classmethod
+    def gradePivotCell(cls, val: float, metric: str) -> str | None:
+        if not np.isfinite(val):
+            return None
+        
+        if metric == 'Fails':
+            return 'bad' if val > 0 else 'ok'
+        
+        if metric == 'Yield (%)':
+            return cls.gradeYield(val)
+        
+        if metric == 'Ppk':
+            return cls.gradeCapability(val)
+        
+        if metric in ('Dev. vs Group (% tol.)', 'Centering Offset (%)'):
+            absV = abs(val)
+            if absV >= 25.0:
+                return 'bad' if val > 0 else 'blue'
+            return 'warn' if absV >= 10.0 else None
+        
+        if metric == 'Dev. vs Group (Z-score)':
+            absV = abs(val)
+            if absV >= 2.0:
+                return 'bad' if val > 0 else 'blue'
+            return 'warn' if absV >= 1.2 else None
+        
+        return None

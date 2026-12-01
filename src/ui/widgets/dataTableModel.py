@@ -301,17 +301,12 @@ class PandasTableModel(QAbstractTableModel):
                 pattern = rule.value
                 if 0 <= rule.columnIdx < numCols:
                     colSeries = self._getTextSeries(rule.columnIdx)
-                    colMask = colSeries.str.contains(
-                        pattern, case=True, regex=isRegex, na=False
-                    ).to_numpy(dtype=bool)
-                    mask &= colMask
+                    mask &= self._matchTextSeries(colSeries, pattern, isRegex)
                 else:
                     anyColMask = np.zeros(n, dtype=bool)
                     for colIdx in range(numCols):
                         colSeries = self._getTextSeries(colIdx)
-                        anyColMask |= colSeries.str.contains(
-                            pattern, case=True, regex=isRegex, na=False
-                        ).to_numpy(dtype=bool)
+                        anyColMask |= self._matchTextSeries(colSeries, pattern, isRegex)
                     mask &= anyColMask
 
             elif rule.kind in ('num_cmp', 'num_range'):
@@ -529,3 +524,14 @@ class PandasTableModel(QAbstractTableModel):
         if op == '=':
             return (dates == rhs).to_numpy(dtype=bool)
         return np.zeros(len(dates), dtype=bool)
+
+    @staticmethod
+    def _matchTextSeries(colSeries: pd.Series, pattern: Any, isRegex: bool) -> np.ndarray:
+        if isRegex:
+            search = pattern.search
+            return np.fromiter(
+                (bool(search(s)) for s in colSeries.tolist()),
+                dtype=bool,
+                count=len(colSeries),
+            )
+        return colSeries.str.contains(pattern, case=True, regex=False, na=False).to_numpy(dtype=bool)
