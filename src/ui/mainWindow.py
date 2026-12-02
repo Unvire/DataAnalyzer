@@ -9,7 +9,7 @@ from src.ui.widgets.sidebarPanel import SidebarPanel
 from src.ui.widgets.workspacePanel import WorkspacePanel
 from src.ui.workers import LogLoaderWorker
 from src.processCalculator import ProcessParameterCalculator
-from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, filterByLimitSet
+from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, filterByLimitSet, filterRowsInLimits
 from src.ui.reportCoordinator import ReportCoordinator
 from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
 from src.ui.themeManager import ThemeManager
@@ -274,13 +274,41 @@ class DataAnalyzerWindow(QMainWindow):
 
         self.workspace.setRawDataFrame(self._selectedTestName, filteredDf)
 
-        if not filteredDf.empty:
-            metrics = self.statsCalculator.calculate(filteredDf, limitsMode=effectiveLimitsMode)
-            statValues, statStatuses, statTooltips = self.statsCalculator.formatForStatsPanel(metrics)
-            self.sidebar.statsPanel.updateStats(statValues, statuses=statStatuses, tooltips=statTooltips)
+        valuesInLimits = options['valuesInLimits']
+        statsDf = filteredDf
+        excludedOutliers = 0
+        rawYieldPct: float | None = None
 
+        if valuesInLimits and not filteredDf.empty:
+            rawMetrics = self.statsCalculator.calculate(
+                filteredDf,
+                limitsMode=effectiveLimitsMode,
+                includeShapeStats=False,
+            )
+            rawYieldPct = rawMetrics.yieldPct
+            statsDf, _, excludedOutliers = filterRowsInLimits(
+                filteredDf,
+                limitsMode=effectiveLimitsMode,
+                calculator=self.statsCalculator,
+            )
+
+        if not statsDf.empty:
+            metrics = self.statsCalculator.calculate(statsDf, limitsMode=effectiveLimitsMode)
+            statValues, statStatuses, statTooltips = self.statsCalculator.formatForStatsPanel(metrics)
+            if valuesInLimits and excludedOutliers > 0:
+                rawYieldStr = f'{rawYieldPct:.2f}%' if rawYieldPct is not None else '—'
+                trimNote = (
+                    f'In-limits mode: {excludedOutliers:,} outlier(s) excluded '
+                    f'(raw Yield before trimming: {rawYieldStr}).'
+                )
+                statTooltips['samples'] = f'{trimNote}\n\n{statTooltips.get("samples", "")}'.strip()
+                if 'yield' in statTooltips:
+                    statTooltips['yield'] = f'{trimNote}\n\n{statTooltips["yield"]}'
+            self.sidebar.statsPanel.setTrimmedMode(valuesInLimits, excludedOutliers)
+            self.sidebar.statsPanel.updateStats(statValues, statuses=statStatuses, tooltips=statTooltips)
         else:
             self.sidebar.statsPanel.clear()
+            self.sidebar.statsPanel.setTrimmedMode(valuesInLimits, excludedOutliers)
 
         fig = self.plotGenerator.createPlot(
             df=filteredDf,
@@ -288,7 +316,7 @@ class DataAnalyzerWindow(QMainWindow):
             plotType=options['plotType'],
             orderBy=options['orderBy'],
             limitsMode=effectiveLimitsMode,
-            valuesInLimits=options['valuesInLimits'],
+            valuesInLimits=valuesInLimits,
             logScale=options['logScale'],
             highlightSn=highlightSn,
         )
@@ -297,9 +325,14 @@ class DataAnalyzerWindow(QMainWindow):
         totalTests = len(self.engine.getMeasurements())
         varStatus = f', Variant: {selectedVariant}' if selectedVariant != 'All variants' else ''
         snStatus = f'  |  SN: {snQuery} ({"isolated" if onlySn else "highlighted"})' if snQuery else ''
+        trimStatus = (
+            f'  |  In-limits: {len(statsDf):,}/{len(filteredDf):,}'
+            if valuesInLimits and excludedOutliers > 0
+            else ''
+        )
         self.statusLabel.setText(
             f'Tests: {totalTests:,}  |  Selected: {self._selectedTestName}  |  '
-            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){snStatus}'
+            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){trimStatus}{snStatus}'
         )
 
     def _onClear(self):

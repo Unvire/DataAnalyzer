@@ -162,8 +162,8 @@ class StatsPanel(QWidget):
         outerLayout = QVBoxLayout(self)
         outerLayout.setContentsMargins(0, 0, 0, 0)
 
-        groupBox = QGroupBox('Process statistics')
-        groupLayout = QVBoxLayout(groupBox)
+        self._groupBox = QGroupBox('Process statistics')
+        groupLayout = QVBoxLayout(self._groupBox)
         groupLayout.setContentsMargins(6, 6, 6, 6)
         groupLayout.setSpacing(4)
 
@@ -210,7 +210,7 @@ class StatsPanel(QWidget):
 
         groupLayout.addLayout(topRow)
         groupLayout.addLayout(grid)
-        outerLayout.addWidget(groupBox)
+        outerLayout.addWidget(self._groupBox)
 
     def _openGuideDialog(self):
         if self._guideDialog is None:
@@ -239,6 +239,7 @@ class StatsPanel(QWidget):
                 label.style().polish(label)
 
     def clear(self):
+        self._groupBox.setTitle('Process statistics')
         for key, label in self._valueLabels.items():
             label.setText('—')
             label.setToolTip(METRIC_HELP.get(key, ''))
@@ -246,3 +247,11 @@ class StatsPanel(QWidget):
                 label.setProperty('status', 'neutral')
                 label.style().unpolish(label)
                 label.style().polish(label)
+
+    def setTrimmedMode(self, active: bool, excludedCount: int = 0):
+        if active and excludedCount > 0:
+            self._groupBox.setTitle(f'Process statistics (in limits, -{excludedCount:,})')
+        elif active:
+            self._groupBox.setTitle('Process statistics (in limits)')
+        else:
+            self._groupBox.setTitle('Process statistics')

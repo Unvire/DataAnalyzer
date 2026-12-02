@@ -121,6 +121,9 @@ class WorkspacePanel(QWidget):
         self.valuesInLimitsButton = QPushButton('Only in limits')
         self.valuesInLimitsButton.setCheckable(True)
         self.valuesInLimitsButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.valuesInLimitsButton.setToolTip(
+            'Zoom plot to specification limits and recalculate process statistics without out-of-limits outliers'
+        )
 
         self.logScaleButton = QPushButton('Log scale')
         self.logScaleButton.setCheckable(True)
