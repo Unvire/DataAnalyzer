@@ -6,6 +6,8 @@ from typing import Callable
 
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
+
+from PySide6.QtCore import QSize, QTimer, QUrl
 from PySide6.QtCore import QSize, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
@@ -40,10 +42,11 @@ class PlotlyView(QWidget):
         self._shellReady = False
         self._rawFigure: go.Figure | None = None
         self._jsonCache: dict[str, str] = {}
-        self._themeDirty = False
         self._renderPending = False
         self._pendingMessage: str | None = 'Load logs in order to display plot.'
         self._enablePointCard = enablePointCard
+        self._appliedTheme: str = ThemeManager.instance().theme
+        
 
         self._ensurePlotlyJsCached()
         self._writeShellHtml()
@@ -562,8 +565,9 @@ class PlotlyView(QWidget):
         if not ok:
             return
         self._shellReady = True
-        self._applyThemeJs(ThemeManager.instance().theme)
-        self._themeDirty = False
+        mode = ThemeManager.instance().theme
+        self._appliedTheme = mode
+        self._applyThemeJs(mode)
 
         if self._rawFigure is not None:
             if self.isVisible():
@@ -580,12 +584,13 @@ class PlotlyView(QWidget):
 
     def _onThemeChanged(self, mode: str):
         self._webPage.setBackgroundColor(ThemeManager.instance().colors().qcolor('plotPaperBg'))
-        if not self._shellReady:
+        if not self._shellReady or mode == self._appliedTheme:
             return
+        
         if not self.isVisible():
-            self._themeDirty = True
             return
-        self._themeDirty = False
+        
+        self._appliedTheme = mode
         self._applyThemeJs(mode)
         if self._rawFigure is not None:
             self._renderCurrentFigure()
@@ -594,23 +599,34 @@ class PlotlyView(QWidget):
         super().showEvent(event)
         if not self._shellReady:
             return
-        if self._themeDirty:
-            self._themeDirty = False
-            self._applyThemeJs(ThemeManager.instance().theme)
-            if self._rawFigure is not None:
-                self._renderCurrentFigure()
-                return
-        if self._renderPending and self._rawFigure is not None:
+        
+        needsThemeSync = self._appliedTheme != ThemeManager.instance().theme
+        needsRender = self._renderPending and self._rawFigure is not None
+        if needsThemeSync or needsRender:
+            QTimer.singleShot(0, self._syncOnShow)
+
+    def _syncOnShow(self):
+        if not self._shellReady or not self.isVisible():
+            return
+        
+        mode = ThemeManager.instance().theme
+        themeChanged = self._appliedTheme != mode
+        if themeChanged:
+            self._appliedTheme = mode
+            self._applyThemeJs(mode)
+        if self._rawFigure is not None and (themeChanged or self._renderPending):
             self._renderCurrentFigure()
 
     def _renderCurrentFigure(self):
         if self._rawFigure is None:
             return
+        
         self._renderPending = False
         mode = ThemeManager.instance().theme
-        if self._themeDirty:
-            self._themeDirty = False
+        if self._appliedTheme != mode:
+            self._appliedTheme = mode
             self._applyThemeJs(mode)
+
         figJson = self._jsonCache.get(mode)
         if figJson is None:
             figJson = ThemeManager.instance().styleFigureToJson(self._rawFigure, mode=mode)
@@ -628,9 +644,11 @@ class PlotlyView(QWidget):
         self._rawFigure = fig
         self._jsonCache.clear()
         self._pendingMessage = None
+
         if not self._shellReady or not self.isVisible():
             self._renderPending = True
             return
+        
         self._renderCurrentFigure()
 
     def showMessage(self, message: str):
@@ -640,6 +658,12 @@ class PlotlyView(QWidget):
         if not self._shellReady:
             self._pendingMessage = message
             return
+        
+        mode = ThemeManager.instance().theme
+        if self._appliedTheme != mode:
+            self._appliedTheme = mode
+            self._applyThemeJs(mode)
+            
         self._runShowMessage(message)
 
     def copyPlotToClipboard(self, onDone: Callable[[bool], None] | None = None):

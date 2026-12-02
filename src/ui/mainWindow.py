@@ -1,5 +1,5 @@
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter, QApplication
 
 from src.measurementEngine import MeasurementEngine
 from src.plotGenerator import PlotlyChartGenerator
@@ -13,6 +13,7 @@ from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, fi
 from src.ui.reportCoordinator import ReportCoordinator
 from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
 from src.ui.themeManager import ThemeManager
+from src.ui.uiHelpers import ThemeSwitchOverlay
 
 class DataAnalyzerWindow(QMainWindow):
     def __init__(self, version:str):
@@ -32,6 +33,9 @@ class DataAnalyzerWindow(QMainWindow):
         self._lastFolderPath = ''
         self._lastLoadWasAppend = False
         self._currentLimitSets: list[LimitSetOption] = []
+
+        self._themeSwitching = False
+        self._themeOverlay = ThemeSwitchOverlay(self)
 
         self.reportCoordinator = ReportCoordinator(self)
 
@@ -89,7 +93,7 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.generatePivotReportRequested.connect(self._onGeneratePivotReport)
         self.reportCoordinator.statusMessage.connect(self.statusLabel.setText)
 
-        self.themeToggleButton.clicked.connect(ThemeManager.instance().toggleTheme)
+        self.themeToggleButton.clicked.connect(self._onToggleThemeClicked)
         ThemeManager.instance().themeChanged.connect(self._syncThemeButton)
         self.abortLoadButton.clicked.connect(self._onAbortLoading)
 
@@ -459,3 +463,26 @@ class DataAnalyzerWindow(QMainWindow):
         hasExistingData = bool(self.engine.getMeasurements())
         self.sidebar.setDataControlsEnabled(hasExistingData)
         self.statusLabel.setText('Log loading aborted')
+
+    def _onToggleThemeClicked(self):
+        if self._themeSwitching:
+            return
+        self._themeSwitching = True
+
+        target = 'Light' if ThemeManager.instance().theme == 'dark' else 'Dark'
+        self._themeOverlay.showOverlay(f'Switching to {target} theme...')
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
+
+        QTimer.singleShot(30, self._applyThemeSwitch)
+
+    def _applyThemeSwitch(self):
+        try:
+            ThemeManager.instance().toggleTheme()
+        finally:
+            QTimer.singleShot(120, self._finishThemeSwitch)
+
+    def _finishThemeSwitch(self):
+        self._themeOverlay.hideOverlay()
+        QApplication.restoreOverrideCursor()
+        self._themeSwitching = False

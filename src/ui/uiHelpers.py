@@ -3,14 +3,12 @@ from typing import Iterable
 import pandas as pd
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
-    QFileDialog,
-    QListWidget,
-    QMessageBox,
-    QWidget,
+    QComboBox, QFileDialog, QListWidget, QMessageBox, QWidget,
+    QFrame, QLabel, QProgressBar, QVBoxLayout
 )
 
 from src.dataSchemas import naturalSortKey
+from src.ui.themeManager import ThemeManager
 
 
 class CheckableRangeListWidget(QListWidget):
@@ -122,3 +120,69 @@ def exportDataFrameToCsv(
         return ''
 
     return filePath
+
+
+class ThemeSwitchOverlay(QWidget):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName('themeSwitchOverlay')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.hide()
+
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._card = QFrame(self)
+        self._card.setObjectName('themeSwitchCard')
+        self._card.setFixedWidth(260)
+        cardLayout = QVBoxLayout(self._card)
+        cardLayout.setContentsMargins(18, 14, 18, 14)
+        cardLayout.setSpacing(10)
+
+        self._label = QLabel('Switching theme...', self._card)
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._bar = QProgressBar(self._card)
+        self._bar.setRange(0, 0)
+        self._bar.setTextVisible(False)
+        self._bar.setFixedHeight(6)
+
+        cardLayout.addWidget(self._label)
+        cardLayout.addWidget(self._bar)
+        layout.addWidget(self._card)
+
+        self.applyTheme(ThemeManager.instance().theme)
+
+    def applyTheme(self, mode: str):
+        if mode == 'light':
+            backdrop = 'rgba(15, 23, 42, 95)'
+            cardBg, border, text = '#ffffff', '#d0d7de', '#1f2328'
+            barBg, chunk = '#e5e7eb', '#2563eb'
+        else:
+            backdrop = 'rgba(15, 17, 21, 150)'
+            cardBg, border, text = '#26282e', '#43454a', '#dfe1e5'
+            barBg, chunk = '#35373c', '#3574f0'
+
+        self.setStyleSheet(f'#themeSwitchOverlay {{ background-color: {backdrop}; }}')
+        self._card.setStyleSheet(
+            f'#themeSwitchCard {{ background-color: {cardBg}; border: 1px solid {border}; border-radius: 8px; }}'
+        )
+        self._label.setStyleSheet(
+            f'color: {text}; font-size: 13px; font-weight: 600; background: transparent; border: none;'
+        )
+        self._bar.setStyleSheet(
+            f'QProgressBar {{ background-color: {barBg}; border: none; border-radius: 3px; }}'
+            f'QProgressBar::chunk {{ background-color: {chunk}; border-radius: 3px; }}'
+        )
+
+    def showOverlay(self, message: str = 'Switching theme...', mode: str | None = None):
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setGeometry(parent.rect())
+        self.applyTheme(mode or ThemeManager.instance().theme)
+        self._label.setText(message)
+        self.raise_()
+        self.show()
+
+    def hideOverlay(self):
+        self.hide()
