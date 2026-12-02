@@ -37,11 +37,12 @@ class ReportCoordinator(QObject):
     def isBusy(self) -> bool:
         return self._worker is not None and self._worker.isRunning()
 
-    def runPlotsReport(self, measurements:dict, config:PlotsReportConfig, outputFormat:str, openAfter:bool):
+    def runPlotsReport(self, measurements: dict, config: PlotsReportConfig, outputFormat: str, openAfter: bool):
         paths = self._askOutputPaths(config.title, outputFormat)
         if paths is None:
             return
         htmlPath, pdfPath = paths
+        needHtml = bool(htmlPath)
         needPdf = bool(pdfPath)
 
         def _build(progressCallback, cancelCheck):
@@ -49,6 +50,7 @@ class ReportCoordinator(QObject):
                 measurements=measurements,
                 config=config,
                 includePdfHtml=needPdf,
+                includeInteractiveHtml=needHtml,
                 progressCallback=progressCallback,
                 cancelCheck=cancelCheck,
             )
@@ -208,7 +210,7 @@ class ReportCoordinator(QObject):
             return
 
         if self._pendingPdfPath:
-            if not report.htmlForPdf:
+            if not report.htmlForPdf and not report.pdfBodyHtml:
                 self._closeProgress()
                 QMessageBox.critical(self._parentWidget, 'PDF Error', 'Missing print-ready HTML payload.')
                 return
@@ -217,7 +219,7 @@ class ReportCoordinator(QObject):
             if dialog is not None:
                 dialog.setLabelText('Rendering charts for PDF export...')
                 dialog.setValue(65)
-            self._pdfExporter.exportHtmlToPdf(report.htmlForPdf, self._pendingPdfPath)
+            self._pdfExporter.exportReportToPdf(report, self._pendingPdfPath)
             return
 
         # HTML-only completed

@@ -343,6 +343,137 @@ def _applyDecimationToTrace(
     return traceDict
 
 
+def _prebinHistogramTrace(traceDict: dict[str, Any], layout: dict[str, Any]):
+    xRaw = traceDict.get('x')
+    if xRaw is None or traceDict.get('histnorm') != 'probability density':
+        return
+
+    xDecoded = _decodePlotlyArray(xRaw)
+    try:
+        xArr = np.asarray(xDecoded, dtype=float)
+    except (TypeError, ValueError):
+        return
+
+    finite = xArr[np.isfinite(xArr)]
+    if finite.size <= 100:
+        return
+
+    lo = float(np.min(finite))
+    hi = float(np.max(finite))
+    span = hi - lo
+    if span <= 0.0:
+        return
+
+    xbins = traceDict.get('xbins')
+    if isinstance(xbins, dict) and xbins.get('size'):
+        size = float(xbins['size'])
+        nBins = max(2, min(120, int(np.ceil(span / size)))) if size > 0.0 else 20
+    else:
+        nBins = max(2, min(120, int(traceDict.get('nbinsx') or 20)))
+
+    densities, edges = np.histogram(finite, bins=nBins, density=True)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    binWidth = float(edges[1] - edges[0])
+
+    traceDict['type'] = 'bar'
+    traceDict['x'] = centers.tolist()
+    traceDict['y'] = densities.tolist()
+    traceDict['width'] = binWidth
+    traceDict.pop('histnorm', None)
+    traceDict.pop('xbins', None)
+    traceDict.pop('nbinsx', None)
+    layout['bargap'] = 0.0
+
+def _precomputeBoxTrace(
+    traceDict: dict[str, Any],
+    stripHoverData: bool = False,
+) -> dict[str, Any] | None:
+    """
+    Replaces large raw `y` arrays in vertical `box` traces with Plotly's native
+    precomputed box statistics (q1/median/q3/fences/mean/sd) plus a compact
+    outlier scatter trace (<= 60 extrema), cutting JSON size by ~100-500x.
+    """
+    yRaw = traceDict.get('y')
+    if yRaw is None or 'q1' in traceDict:
+        return None
+
+    yDecoded = _decodePlotlyArray(yRaw)
+    try:
+        yArr = np.asarray(yDecoded, dtype=float)
+    except (TypeError, ValueError):
+        return None
+
+    if yArr.ndim != 1:
+        return None
+
+    finite = yArr[np.isfinite(yArr)]
+    if finite.size <= 150:
+        return None
+
+    q1, med, q3 = np.percentile(finite, [25.0, 50.0, 75.0])
+    q1f, medf, q3f = float(q1), float(med), float(q3)
+    iqr = q3f - q1f
+    lowCut = q1f - 1.5 * iqr
+    highCut = q3f + 1.5 * iqr
+
+    inFence = finite[(finite >= lowCut) & (finite <= highCut)]
+    lowerFence = float(np.min(inFence)) if inFence.size > 0 else q1f
+    upperFence = float(np.max(inFence)) if inFence.size > 0 else q3f
+    meanVal = float(np.mean(finite))
+    sdVal = float(np.std(finite, ddof=1)) if finite.size > 1 else 0.0
+
+    catLabel = str(traceDict.get('name', ''))
+    origBoxpoints = traceDict.get('boxpoints', 'outliers')
+
+    traceDict.pop('y', None)
+    traceDict['x'] = [catLabel]
+    traceDict['q1'] = [q1f]
+    traceDict['median'] = [medf]
+    traceDict['q3'] = [q3f]
+    traceDict['lowerfence'] = [lowerFence]
+    traceDict['upperfence'] = [upperFence]
+    if traceDict.get('boxmean'):
+        traceDict['mean'] = [meanVal]
+        if traceDict.get('boxmean') == 'sd':
+            traceDict['sd'] = [sdVal]
+    traceDict['boxpoints'] = False
+
+    if origBoxpoints is False:
+        return None
+
+    outliers = finite[(finite < lowCut) | (finite > highCut)]
+    if outliers.size == 0:
+        return None
+
+    if outliers.size > 60:
+        outliers = np.sort(outliers)
+        pick = np.unique(np.linspace(0, outliers.size - 1, 60, dtype=np.int64))
+        outliers = outliers[pick]
+
+    markerColor = '#2563eb'
+    if isinstance(traceDict.get('marker'), dict) and traceDict['marker'].get('color'):
+        markerColor = traceDict['marker']['color']
+
+    outlierTrace: dict[str, Any] = {
+        'type': 'scatter',
+        'mode': 'markers',
+        'name': catLabel,
+        'showlegend': False,
+        'x': [catLabel] * len(outliers),
+        'y': outliers.tolist(),
+        'marker': {
+            'color': markerColor,
+            'size': 5,
+            'opacity': float(traceDict.get('opacity', 0.85)),
+        },
+    }
+    if stripHoverData:
+        outlierTrace['hoverinfo'] = 'skip'
+    else:
+        outlierTrace['hovertemplate'] = f'<b>{catLabel}</b><br>Outlier: %{{y:.6g}}<extra></extra>'
+    return outlierTrace
+
+
 def _estimateHorizontalLegendRows(
     traces: list[dict[str, Any]],
     layout: dict[str, Any],
@@ -503,10 +634,15 @@ def prepareFigureForReport(
     """
     figDict = copy.deepcopy(fig.to_plotly_json())
     traces = figDict.get('data', [])
-
+    layout = figDict.setdefault('layout', {})
+    
+    extraTraces: list[dict[str, Any]] = []
     for trace in traces:
-        if str(trace.get('type', 'scatter')).lower() == 'scattergl':
+        tType = str(trace.get('type', 'scatter')).lower()
+        if tType == 'scattergl':
             trace['type'] = 'scatter'
+        elif tType == 'histogram':
+            _prebinHistogramTrace(trace, layout)
 
         if maxPointsPerTrace > 0 and _isSequenceLikeTrace(trace):
             _applyDecimationToTrace(
@@ -518,13 +654,20 @@ def prepareFigureForReport(
 
         _restyleTraceForLight(trace, copyContainers=False)
 
+        if tType == 'box':
+            outlierTrace = _precomputeBoxTrace(trace, stripHoverData=stripHoverData)
+            if outlierTrace is not None:
+                extraTraces.append(outlierTrace)
+
         if stripHoverData:
             trace.pop('customdata', None)
             trace.pop('hovertext', None)
             trace.pop('hovertemplate', None)
             trace['hoverinfo'] = 'skip'
 
-    layout = figDict.setdefault('layout', {})
+    if extraTraces:
+        traces.extend(extraTraces)
+
     layout['autosize'] = True
     layout.setdefault('font', {}).setdefault('family', 'Segoe UI, Arial, sans-serif')
     _restyleLayoutCommon(layout)

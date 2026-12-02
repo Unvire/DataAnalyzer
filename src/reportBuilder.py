@@ -127,6 +127,9 @@ class BuiltReport:
     htmlForPdf: str | None = None
     chartCount: int = 0
     sectionCount: int = 0
+    pdfTitle: str = ''
+    pdfBodyHtml: str | None = None
+    pdfChartSpecs: dict[str, dict[str, Any]] | None = None
 
 
 def _esc(text:Any) -> str:
@@ -219,14 +222,21 @@ class ReportBuilder:
     # ------------------------------------------------------------------
     # 1. Plots Report (Customer MSA / Selected Tests / SN / In-Limits)
     # ------------------------------------------------------------------
-    def buildPlotsReport(self, measurements:dict[str, pd.DataFrame], config:PlotsReportConfig, includePdfHtml:bool=False,
-            pdfPlotlySrc: str = 'plotly.min.js', progressCallback:Callable[[int, str], None]|None=None, 
-            cancelCheck:Callable[[], bool]|None=None) -> BuiltReport:
-        
+    def buildPlotsReport(
+        self,
+        measurements: dict[str, pd.DataFrame],
+        config: PlotsReportConfig,
+        includePdfHtml: bool = False,
+        includeInteractiveHtml: bool = True,
+        pdfPlotlySrc: str = 'plotly.min.js',
+        progressCallback: Callable[[int, str], None] | None = None,
+        cancelCheck: Callable[[], bool] | None = None,
+    ) -> BuiltReport:
         validTests = [t for t in config.selectedTests if t in measurements and measurements[t] is not None]
         if not validTests:
             raise ValueError('No valid tests selected for report generation.')
 
+        buildInteractive = includeInteractiveHtml or (not includePdfHtml)
         detectedVariants = collectSortedVariants(measurements, validTests)
 
         # Build work items — optionally splitting multi-variant tests into separate cards
@@ -257,7 +267,7 @@ class ReportBuilder:
             pdfMaxPoints = min(config.maxPointsPerTrace, 400)
         else:
             pdfMaxPoints = config.maxPointsPerTrace
-            
+
         if progressCallback:
             progressCallback(2, f'Preparing {total} report section(s)...')
 
@@ -274,6 +284,7 @@ class ReportBuilder:
                 rawDf=measurements[testName],
                 config=config,
                 variantOverride=varOverride,
+                buildInteractiveSpecs=buildInteractive,
                 buildPdfSpecs=includePdfHtml,
                 pdfMaxPoints=pdfMaxPoints,
             )
@@ -341,27 +352,53 @@ class ReportBuilder:
                 '</section>'
             )
 
+        sectionCount = len(cardResults)
         for cardHtml, interCharts, pCharts in cardResults:
             bodyParts.append(cardHtml)
             for cid, spec in interCharts:
                 interactiveSpecs[cid] = spec
             for cid, spec in pCharts:
                 pdfSpecs[cid] = spec
+        cardResults.clear()
 
+        chartCount = len(interactiveSpecs) if buildInteractive else len(pdfSpecs)
         bodyHtml = '\n'.join(bodyParts)
-        htmlInteractive = self._wrapDocument(title=config.title, bodyHtml=bodyHtml, chartSpecs=interactiveSpecs,
-            renderMode='lazy', embedPlotlyJs=True)
+        bodyParts.clear()
+
+        htmlInteractive = ''
+        if buildInteractive:
+            htmlInteractive = self._wrapDocument(
+                title=config.title,
+                bodyHtml=bodyHtml,
+                chartSpecs=interactiveSpecs,
+                renderMode='lazy',
+                embedPlotlyJs=True,
+            )
+        interactiveSpecs.clear()
 
         htmlForPdf = None
-        if includePdfHtml:
-            htmlForPdf = self._wrapDocument(title=config.title, bodyHtml=bodyHtml, chartSpecs=pdfSpecs,
-                renderMode='eager', embedPlotlyJs=False, plotlyScriptSrc=pdfPlotlySrc)
+        if includePdfHtml and len(pdfSpecs) <= 40:
+            htmlForPdf = self._wrapDocument(
+                title=config.title,
+                bodyHtml=bodyHtml,
+                chartSpecs=pdfSpecs,
+                renderMode='eager',
+                embedPlotlyJs=False,
+                plotlyScriptSrc=pdfPlotlySrc,
+            )
 
         if progressCallback:
             progressCallback(100, 'Report assembled.')
 
-        return BuiltReport(htmlInteractive=htmlInteractive, htmlForPdf=htmlForPdf, chartCount=len(interactiveSpecs),
-            sectionCount=len(cardResults))
+        return BuiltReport(
+            htmlInteractive=htmlInteractive,
+            htmlForPdf=htmlForPdf,
+            chartCount=chartCount,
+            sectionCount=sectionCount,
+            pdfTitle=config.title,
+            pdfBodyHtml=bodyHtml if includePdfHtml else None,
+            pdfChartSpecs=pdfSpecs if includePdfHtml else None,
+        )
 
     def _buildSingleTestCard(
         self,
@@ -370,10 +407,10 @@ class ReportBuilder:
         rawDf: pd.DataFrame,
         config: PlotsReportConfig,
         variantOverride: str | None = None,
+        buildInteractiveSpecs: bool = True,
         buildPdfSpecs: bool = False,
         pdfMaxPoints: int | None = None,
     ) -> tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
-        
         calculator = ProcessParameterCalculator()
         plotGen = PlotlyChartGenerator()
 
@@ -412,7 +449,9 @@ class ReportBuilder:
         evalDf = df
         if config.inLimitsOnly and not df.empty:
             rawMetrics = calculator.calculate(df, limitsMode=effectiveLimitsMode, includeShapeStats=False)
-            evalDf, totalBefore, excludedOutliers = filterRowsInLimits(df, limitsMode=effectiveLimitsMode, calculator=calculator)
+            evalDf, totalBefore, excludedOutliers = filterRowsInLimits(
+                df, limitsMode=effectiveLimitsMode, calculator=calculator
+            )
 
             rawYieldStr = _formatFloat(rawMetrics.yieldPct, '.2f', '%')
             inLimitsBanner = (
@@ -477,11 +516,6 @@ class ReportBuilder:
         chartList = ['CxCy'] if isCxCy else (config.chartTypes or ['Sequence'])
         nCharts = len(chartList)
 
-        # Layout strategy:
-        #   1 chart  -> single full-width chart
-        #   2 charts -> 2 side-by-side charts with equalized height
-        #   3 charts -> Bento 1+2 (Sequence full-width on top, Capability + Boxplot side-by-side below)
-        #               sized cleanly to fit on ONE A4 Landscape PDF page without slicing
         if nCharts == 3:
             gridClass = 'charts-grid three-bento'
             slotConfigs = [
@@ -519,16 +553,18 @@ class ReportBuilder:
                 highlightSn=highlightSn,
             )
             chartId = f'plot_{testIndex}_{cIdx}'
-            interSpec = prepareFigureForReport(
-                fig,
-                maxPointsPerTrace=config.maxPointsPerTrace,
-                stripHoverData=False,
-                height=baseHeight,
-                expectedWidth=expectedWidth,
-                lslScaled=lslScaled if chartType == 'Sequence' else None,
-                uslScaled=uslScaled if chartType == 'Sequence' else None,
-            )
-            interCharts.append((chartId, interSpec))
+
+            if buildInteractiveSpecs:
+                interSpec = prepareFigureForReport(
+                    fig,
+                    maxPointsPerTrace=config.maxPointsPerTrace,
+                    stripHoverData=False,
+                    height=baseHeight,
+                    expectedWidth=expectedWidth,
+                    lslScaled=lslScaled if chartType == 'Sequence' else None,
+                    uslScaled=uslScaled if chartType == 'Sequence' else None,
+                )
+                interCharts.append((chartId, interSpec))
 
             if buildPdfSpecs:
                 pdfSpec = prepareFigureForReport(
@@ -544,20 +580,23 @@ class ReportBuilder:
 
             slotMeta.append((chartId, expectedWidth, spanFull))
 
+        refCharts = interCharts if buildInteractiveSpecs else pdfCharts
+
         # Equalize heights for side-by-side chart pairs so boxes align flush with zero bottom void
         for idxA, idxB in syncPairs:
-            hA = int(interCharts[idxA][1]['layout'].get('height', 300))
-            hB = int(interCharts[idxB][1]['layout'].get('height', 300))
+            hA = int(refCharts[idxA][1]['layout'].get('height', 300))
+            hB = int(refCharts[idxB][1]['layout'].get('height', 300))
             targetH = max(hA, hB)
-            syncFigureHeight(interCharts[idxA][1], targetH)
-            syncFigureHeight(interCharts[idxB][1], targetH)
+            if buildInteractiveSpecs:
+                syncFigureHeight(interCharts[idxA][1], targetH)
+                syncFigureHeight(interCharts[idxB][1], targetH)
             if buildPdfSpecs:
                 syncFigureHeight(pdfCharts[idxA][1], targetH)
                 syncFigureHeight(pdfCharts[idxB][1], targetH)
 
         plotDivs: list[str] = []
         for idx, (chartId, pdfWidth, spanFull) in enumerate(slotMeta):
-            actualHeight = int(interCharts[idx][1]['layout'].get('height', 300))
+            actualHeight = int(refCharts[idx][1]['layout'].get('height', 300))
             boxCls = 'chart-box span-2' if spanFull else 'chart-box'
             plotDivs.append(
                 f'<div class="{boxCls}">'
@@ -594,7 +633,6 @@ class ReportBuilder:
         if snNote:
             badges.append(f'<span class="badge badge-amber">{_esc(snNote)}</span>')
 
-        # Allow card to flow cleanly across pages when long tables are attached (individual charts still never split)
         cardCls = 'test-card allow-break' if (snTableHtml or variantBreakdownHtml) else 'test-card'
         cardHtml = (
             f'<section id="test-{testIndex}" class="{cardCls}">'
@@ -792,6 +830,28 @@ class ReportBuilder:
         return limitMode
 
 
+    @classmethod
+    def wrapStaticPdfDocument(cls, title: str, bodyHtml: str) -> str:
+        # Reuses _wrapDocument CSS shell with empty specs and no Plotly script
+        doc = cls._wrapDocument(
+            title=title,
+            bodyHtml=bodyHtml,
+            chartSpecs={},
+            renderMode='eager',
+            embedPlotlyJs=False,
+            plotlyScriptSrc='',
+        )
+
+        # Strip empty plotly script tag & eager render script for pure-static print
+        doc = doc.replace('<script src=""></script>', '')
+        scriptIdx = doc.rfind('<script>\n(function()')
+        if scriptIdx != -1:
+            endIdx = doc.find('</script>', scriptIdx)
+            if endIdx != -1:
+                doc = doc[:scriptIdx] + doc[endIdx + len('</script>'):]
+        return doc
+
+
     # ------------------------------------------------------------------
     # 2. Yield & Pareto Report
     # ------------------------------------------------------------------
@@ -928,7 +988,7 @@ class ReportBuilder:
             embedPlotlyJs=True,
         )
         htmlForPdf = None
-        if includePdfHtml:
+        if includePdfHtml and len(pdfSpecs) <= 40:
             htmlForPdf = self._wrapDocument(
                 title=config.title,
                 bodyHtml=bodyHtml,
@@ -946,6 +1006,9 @@ class ReportBuilder:
             htmlForPdf=htmlForPdf,
             chartCount=len(interactiveSpecs),
             sectionCount=len(chartBlocks) + (1 if tableHtml else 0) + (1 if variantSummaryHtml else 0),
+            pdfTitle=config.title,
+            pdfBodyHtml=bodyHtml if includePdfHtml else None,
+            pdfChartSpecs=pdfSpecs if includePdfHtml else None,
         )
 
     def _renderYieldByVariantSection(
@@ -1276,7 +1339,7 @@ class ReportBuilder:
             embedPlotlyJs=True,
         )
         htmlForPdf = None
-        if includePdfHtml:
+        if includePdfHtml and len(pdfSpecs) <= 40:
             htmlForPdf = self._wrapDocument(
                 title=config.title,
                 bodyHtml=bodyHtml,
@@ -1294,6 +1357,9 @@ class ReportBuilder:
             htmlForPdf=htmlForPdf,
             chartCount=len(interactiveSpecs),
             sectionCount=len(sections),
+            pdfTitle=config.title,
+            pdfBodyHtml=bodyHtml if includePdfHtml else None,
+            pdfChartSpecs=pdfSpecs if includePdfHtml else None,
         )
 
     @staticmethod
