@@ -1,0 +1,368 @@
+================================================================================
+DATA ANALYZER 2.0 - PRZEWODNIK PO WSKAZNIKACH, YIELD & PARETO ORAZ PIVOT
+================================================================================
+
+--------------------------------------------------------------------------------
+1. WSKAZNIKI STATYSTYCZNE (PANEL STATYSTYK / ZAKLADKA PLOTS / RAPORTY)
+--------------------------------------------------------------------------------
+
+A. PODSTAWY I JAKOSC PARTII
+---------------------------
+- Samples (Liczba probek)
+  Laczna liczba poprawnych pomiarow wzietych do obliczen po zastosowaniu
+  aktywnych filtrow (Site, Variant, Limits, SN, Only in limits).
+
+- Yield (Uzysk %)
+  Procent pomiarow mieszczacych sie w granicach [LSL, USL].
+  Progi kolorow:
+    Zielony (OK)   : >= 99.5%
+    Zolty (Warn)   : 98.0% - 99.49%
+    Czerwony (Bad) : < 98.0%
+
+- Fail Low / Fail High
+  Liczba pomiarow ponizej dolnego limitu (< LSL) oraz powyzej gornego (> USL).
+  Od razu pokazuje kierunek problemu (np. same Fail Low = zanizony sygnal /
+  slaby styk; same Fail High = przegrzewanie / zwarcie / zawyzony offset).
+
+- DPMO (Defects Per Million Opportunities / PPM)
+  Przeliczenie liczby bledow na milion pomiarow: (Fails / Samples) * 1 000 000.
+  Progi kolorow:
+    Zielony  : 0
+    Zolty    : <= 5 000 DPMO
+    Czerwony : > 5 000 DPMO
+
+- LSL / USL
+  Dolny (Lower) i gorny (Upper) limit specyfikacji. Jesli w logach limity
+  zmienialy sie w czasie, wartosc zalezy od trybu "Limits" (All / Newest /
+  Oldest lub konkretny zestaw limitow).
+
+
+B. POLOZENIE I ROZRZUT ROZKLADU
+-------------------------------
+- Mean (Srednia arytmetyczna)
+  Srodek ciezkosci pomiarow. Wrazliwa na pojedyncze wartosci odstajace
+  (outliery).
+
+- Median (Mediana)
+  Wartosc srodkowa (50% pomiarow jest nizej, 50% wyzej). Jesli Mean mocno
+  rozni sie od Median, rozklad jest skosny albo zawiera silne outliery.
+
+- Sigma (Overall) - odchylenie standardowe calkowite
+  Mierzy pelny rozrzut wszystkich danych (wraz z dryftem w czasie, roznicami
+  miedzy gniazdami/Site i wariantami). Podstawa do obliczenia Pp i Ppk.
+
+- Sigma (Within) - odchylenie wewnatrzgrupowe (krotkoterminowe)
+  Szacuje naturalny, "czysty" szum procesu miedzy kolejnymi pomiarami
+  (bez dlugoterminowego dryftu). Podstawa do obliczenia Cp i Cpk.
+
+
+C. ZDOLNOSC PROCESU (CAPABILITY & PERFORMANCE)
+----------------------------------------------
+Wspolne progi kolorow dla Cp, Cpk, Pp, Ppk i Ppk (NP):
+  Zielony (OK)   : >= 1.33  (proces bezpieczny, standard produkcyjny)
+  Zolty (Warn)   : 1.00 - 1.32 (na granicy - niewielki dryft wywola faile)
+  Czerwony (Bad) : < 1.00   (proces niezdolny - generuje lub zaraz bedzie
+                             generowal braki)
+
+- Cp (Process Capability - potencjal krotkoterminowy)
+  Stosunek szerokosci tolerancji (USL - LSL) do 6 * Sigma (Within).
+  Ignoruje wycentrowanie! Mowiac prosto: "jak dobry moglby byc ten test,
+  gdybysmy idealnie przesuneli srednia na srodek limitow i nie bylo dryftu".
+
+- Cpk (Process Capability Index - rzeczywista zdolnosc krotkoterminowa)
+  Uwzglednia odleglosc sredniej od blizszego limitu (LSL lub USL) w relacji
+  do 3 * Sigma (Within).
+
+- Pp (Process Performance - potencjal dlugoterminowy)
+  Jak Cp, ale liczone z Sigma (Overall).
+
+- Ppk (Process Performance Index - rzeczywista wydajnosc dlugoterminowa)
+  Najwazniejszy wskaznik "prawdy o produkcji". Uwzglednia zarowno realny
+  rozrzut calkowity (dryft, roznice miedzy Site'ami), jak i przesuniecie
+  od srodka limitow.
+
+  JAK CZYTAC ROZNICE MIEDZY NIMI:
+  * Wysokie Cp, niskie Cpk -> rozrzut jest maly, ale srednia jest przesunieta
+    pod jeden z limitow (wystarczy korekta offsetu / kalibracja).
+  * Wysokie Cpk, niskie Ppk -> w krotkim oknie proces jest swietny, ale
+    "plywa" w czasie albo rozjezdza sie miedzy gniazdami (Site'ami) lub
+    wariantami produktu. Sprawdz wykres Sequence i zakladke Pivot!
+
+- Ppk (NP) - Nieparametryczne Ppk
+  Liczone z percentyli (zamiast Mean i Sigma). Uzywaj go zamiast zwyklego Ppk,
+  gdy histogram NIE jest dzwonem Gaussa (np. wartosci uciete przy zerze,
+  silna skosnosc, dwa piki).
+
+
+D. DIAGNOSTYKA TOLERANCJI, GNIAZD I KSZTALTU
+--------------------------------------------
+- Tol. Util. (Wykorzystanie tolerancji %)
+  Jaki procent pola tolerancji zajmuje rozrzut 6 * Sigma.
+  Progi: <= 75% (Zielony), 75-100% (Zolty), > 100% (Czerwony - rozrzut nie
+  miesci sie miedzy limitami).
+
+- Centering (Przesuniecie od srodka %)
+  Jak daleko srednia lezy od srodka przedzialu (LSL + USL) / 2, wyrazone jako
+  procent polowy tolerancji.
+    0%    = idealnie na srodku
+   +100%  = srednia lezy dokladnie na USL
+   -100%  = srednia lezy dokladnie na LSL
+  Progi: |wartosc| <= 25% (Zielony), 25-50% (Zolty), > 50% (Czerwony).
+
+- Site Delta (Site Δ %)
+  Roznica miedzy najwyzsza a najnizsza srednia wsrod wszystkich gniazd (Site),
+  wyrazona jako procent szerokosci tolerancji (USL - LSL).
+  Progi: <= 10% (Zielony), 10-25% (Zolty), > 25% (Czerwony).
+  Wysoka Site Delta to najpewniejszy sygnal problemu z testerem/adapterem
+  (rozjechana kalibracja miedzy gniazdami, zabrudzone igly, nierowny docisk).
+
+- Skewness (Skosnosc)
+  Asymetria rozkladu.
+    ~ 0       : rozklad symetryczny
+    > +0.5    : dlugi "ogon" w prawo (w strone wysokich wartosci)
+    < -0.5    : dlugi "ogon" w lewo (w strone niskich wartosci)
+
+- Kurtosis (Kurtoza)
+  Ocenia "ciezkosc ogonow" i szpiczatosc rozkladu wzgledem rozkladu normalnego.
+  Wysoka dodatnia wartosc oznacza duzo naglych, dalekich pikow/outlierow;
+  wartosc ujemna oznacza rozklad splaszczony lub dwumodalny (np. dwa warianty
+  zmieszane w jednym tescie).
+
+- Testy CxCy (wspolrzedne barwy 2D, np. LED)
+  Zamiast LSL/USL uzywany jest wielokat granic (Boundary). W statystykach
+  pojawiaja sie: CX Mean, CY Mean (srodek chmury barwy), CX Sigma, CY Sigma
+  (rozrzut w osi X i Y) oraz Yield i liczba punktow poza wielokatem.
+
+
+E. PRZYCISK "ONLY IN LIMITS"
+----------------------------
+Zawaza widok wykresu do granic limitow i (po wdrozeniu zmian) przelicza panel
+statystyk z pominieciem outlierow poza [LSL, USL]. Pozwala ocenic: "jakie
+byloby Ppk i Sigma samego procesu, gdyby usunac pojedyncze bledy styku".
+Uwaga: w tym trybie Yield na panelu pokaze 100%, a prawdziwy Yield przed
+przycieciem jest widoczny w tooltipie oraz w naglowku ramki.
+
+
+--------------------------------------------------------------------------------
+2. ZAKLADKA YIELD & PARETO (PRZEGLAD CALEJ PARTII I PRIORYTETYZACJA)
+--------------------------------------------------------------------------------
+
+Sluzy do szybkiego wytypowania najwiekszych problemow wsrod setek testow.
+
+A. 5 KART KPI NA GORZE
+----------------------
+1. Board Yield (Runs)
+   Uzysk calych plytek/przebiegow. Przebieg (plytka) jest liczony jako PASS
+   tylko wtedy, gdy przeszedl WSZYSTKIE aktywne (nieukryte) testy.
+   Jesli jedna plytka oblala 5 roznych testow, liczy sie jako 1 Failed Run.
+
+2. Failing Tests
+   Ile roznych krokow testowych mialo przynajmniej 1 fail / wszystkie aktywne
+   testy.
+
+3. Total Fails
+   Laczna liczba blednych pomiarow we wszystkich testach. W dymku (tooltipie)
+   widac tez Measurement Yield (uzysk na poziomie pojedynczych pomiarow).
+
+4. Lowest Yield Test
+   Test o najnizszym uzysku w calej partii.
+
+5. Lowest Ppk Test
+   Test o najslabszej zdolnosci Ppk (najblizej generowania brakow).
+
+
+B. 3 TRYBY WYKRESU (POLE "CHART")
+---------------------------------
+1. Defect Pareto (Fails)
+   Klasyczny wykres Pareto (zasada 80/20):
+   - Slupki pokazuja liczbe faili z podzialem na:
+       Niebieski = Fail Low (< LSL)
+       Czerwony  = Fail High (> USL)
+       Fioletowy = Fail CxCy (poza wielokatem barwy)
+   - Zolta linia to skumulowany procent wszystkich defektow (0-100%).
+   Co widac: ktore 2-3 testy odpowiadaja za wiekszosc odrzutow na linii.
+
+2. Weakest Capability (Ppk)
+   Rankinguje testy od najnizszego Ppk (najgorsze po lewej).
+   Co widac: tzw. "tykajace bomby" - testy, ktore dzis maja jeszcze 100%
+   Yield, ale Ppk = 0.7 oznacza, ze przy lekkiej zmianie temperatury albo
+   partii komponentow natychmiast zaczna failowac.
+
+3. Highest Site Delta (%)
+   Rankinguje testy o najwiekszej rozbieznosci miedzy gniazdami (Site'ami).
+   Co widac: gdzie najbardziej rozjezdza sie sam tester/fixture. Idealne
+   narzedzie dla utrzymania ruchu i inzynierow testu.
+
+
+C. KLUCZOWE FUNKCJE I FILTRY NA ZAKLADCE YIELD
+----------------------------------------------
+- Split limits:
+  Jesli jeden test ma w logach kilka roznych zestawow limitow (np. LED ON i
+  LED OFF pod jedna nazwa), rozbija go na osobne wiersze. Naprawia to
+  zafalszowane Ppk, Cpk, Sigma i Site Delta bez zmiany Board Yield.
+
+- Exclude selected (klawisz Delete lub Prawy Przycisk Myszy) + Hidden (N):
+  Pozwala tymczasowo wykluczyc testy szumowe, kroki diagnostyczne lub znane
+  bledy z analizy. Natychmiast przelicza Pareto oraz Board Yield bez tych
+  krokow ("jaki bylby uzysk linii, gdybysmy naprawili test X?").
+
+- Wyszukiwarka tabeli (obsuguje filtry wieloczlonowe i Regex):
+  Mozesz laczyc warunki, np.:
+    fails>0 yield<99 ppk<1.33 delta>15
+  Wszystkie kolumny sa sortowalne po kliknieciu naglowka.
+
+- Dwuklik na dowolnym wierszu tabeli:
+  Przenosi od razu na zakladke Plots i otwiera ten konkretny test (a przy
+  wlaczonym Split limits wybiera tez wlasciwy zestaw limitow).
+
+
+--------------------------------------------------------------------------------
+3. ZAKLADKA PIVOT & MULTI-TEST (POROWNANIE WIELU TESTOW I GNIAZD)
+--------------------------------------------------------------------------------
+
+Sluzy do porownywania grupy podobnych testow (np. LED1..LED16, napiecia
+kanalow CH1..CH8, wszystkie pomiary rezystancji) w jednej macierzy.
+
+A. WYBOR TESTOW (LEWY PANEL)
+----------------------------
+- Pole filtra + Regex: wpisz wspolny przedrostek (np. LED, VDD) albo zakres
+  limitow (np. "80 k") i kliknij "Check visible".
+- Shift + Lewy Przycisk Myszy na liscie: zaznacza/odznacza caly zakres
+  od ostatnio kliknietego elementu.
+- Natural sort: uklada LED1, LED2, ..., LED10 zamiast alfabetycznego
+  LED1, LED10, LED2.
+- Split multi-limit tests: rozdziela testy z kilkoma limitami (ON/OFF), zeby
+  nie porownywac jablek z gruszkami i nie dostawac sztucznych odchylen rzedu
+  kilku tysiecy procent.
+
+
+B. 3 TRYBY WIDOKU (POLE "VIEW")
+-------------------------------
+1. Heatmap: Site x Test
+   Wiersze = gniazda (Site), kolumny = zaznaczone testy.
+   Glowne narzedzie do wykrywania uszkodzen adaptera, igiel i kalibracji.
+
+2. Heatmap: Variant x Test
+   Wiersze = warianty produktu (Variant), kolumny = zaznaczone testy.
+   Pokazuje, czy ktorys wariant plytki zachowuje sie inaczej (np. inna partia
+   LED-ow, inny rezystor, inna rewizja). Filtr "Variant" jest tu nieaktywny,
+   bo wszystkie warianty sa wierszami.
+
+3. Overlay Comparison
+   Naklada wszystkie zaznaczone testy na jeden wspolny wykres do bezposredniego
+   porownania krzywych/rozkladow. Dla testow CxCy aktywuje pole "Color":
+     - Test (Position): koloruje wg pozycji/nazwy testu (np. LED1 vs LED2)
+     - Site           : koloruje wg gniazda
+     - Variant        : koloruje wg wariantu produktu
+
+
+C. KAZDA OPCJA METRYKI W TABELI I HEATMAPIE (POLE "METRIC")
+-----------------------------------------------------------
+Ponizej opis wszystkich opcji, jakie mozesz wybrac dla macierzy Pivot:
+
+1. Dev. vs Group (% tol.)  [Scalar]
+   Co liczy: Roznica miedzy srednia tej konkretnej komorki (np. Site 2, LED 4)
+   a srednia calej grupy w macierzy, wyrazona jako % szerokosci tolerancji
+   (USL - LSL).
+   Kolory:
+     Czerwony   : >= +25% tolerancji (zdecydowanie ZA WYSOKO wzgledem reszty)
+     Niebieski  : <= -25% tolerancji (zdecydowanie ZA NISKO wzgledem reszty)
+     Pomarancz. : +/- 10% do 25% (wyrazne odchylenie do obserwacji)
+   Co na tym zauwazysz:
+   - Najszybszy sposob na wychwycenie przesuniec (offsetow) i rozkalibrowania.
+   - Znak "+" lub "-" od razu mowi, w ktora strone ucieka dane gniazdo/kanal.
+
+2. Dev. vs Group (Z-score)  [Scalar]
+   Co liczy: O ile odchylen standardowych srednia tej komorki odbiega od
+   sredniej calej grupy.
+   Kolory:
+     Czerwony   : >= +2.0 sigma (statystycznie za wysoko)
+     Niebieski  : <= -2.0 sigma (statystycznie za nisko)
+     Pomarancz. : +/- 1.2 do 2.0 sigma
+   Co na tym zauwazysz:
+   - Wykrywa anomalie NAWET GDY LIMITY SA BARDZO SZEROKIE (gdzie "% tol."
+     pokazaloby tylko 2-3%, a w rzeczywistosci jedno gniazdo odstaje o 5 sigma
+     od reszty i zaczyna sie psuc).
+
+3. Mean  [Scalar]
+   Co liczy: Bezwzgledna srednia wartosc pomiaru w komorce (ze skalowaniem SI).
+   Co na tym zauwazysz:
+   - Bezposrednie porownanie fizycznych wartosci miedzy gniazdami i kanalami
+     (np. napiecia zasilania, prady, jasnosci).
+
+4. Sigma  [Scalar]
+   Co liczy: Odchylenie standardowe (rozrzut / szum) w danej komorce.
+   Co na tym zauwazysz:
+   - Niestabilny kontakt, luzna igla, drgajacy pomiar, problemy z masa.
+   - Komorka moze miec idealna srednia (Mean OK), ale 4x wieksza Sigme niz
+     sasiednie gniazda - tu wylapiesz to natychmiast.
+
+5. Ppk  [Scalar]
+   Co liczy: Wskaznik wydajnosci procesu osobno dla kazdej komorki.
+   Kolory: >= 1.33 Zielony | 1.00-1.33 Pomaranczowy | < 1.00 Czerwony.
+   Co na tym zauwazysz:
+   - Ktore dokladnie gniazdo albo ktory kanal zaniża zdolnosc calego testu.
+   - Czesto okazuje sie, ze caly test ma slabe Ppk = 0.8, a na Pivocie widac,
+     ze Site 1, 2 i 4 maja Ppk = 2.0, a problem robi wylacznie Site 3.
+
+6. Centering Offset (%)  [Scalar]
+   Co liczy: Jak bardzo srednia danej komorki jest przesunieta wzgledem srodka
+   wlasnych limitow (LSL + USL) / 2, w % polowy tolerancji.
+   Kolory: >= +25% Czerwony | <= -25% Niebieski | 10-25% Pomaranczowy.
+   Co na tym zauwazysz:
+   - W przeciwienstwie do "Dev. vs Group" porownuje kazdy test do JEGO WLASNYCH
+     LIMITOW, a nie do innych testow. Swietne, gdy porownujesz rozne kroki
+     o zupelnie innych wartosciach nominalnych.
+
+7. Yield (%)  [Scalar oraz CxCy]
+   Co liczy: Procent poprawnych pomiarow w danej komorce.
+   Kolory: >= 99.5% Zielony | 98.0-99.49% Pomaranczowy | < 98.0% Czerwony.
+   Co na tym zauwazysz:
+   - Gdzie realnie gina plytki - czy braki rozkladaja sie rownomiernie po
+     wszystkich gniazdach, czy generuje je jeden konkretny punkt.
+
+8. Fails  [Scalar oraz CxCy]
+   Co liczy: Dokladna liczba odrzuconych pomiarow w komorce.
+   Kolory: 0 = Zielony | > 0 = Czerwony.
+   Co na tym zauwazysz:
+   - Skale problemu w sztukach (szczegolnie przy duzej partii, gdzie 20 faili
+     moze dac Yield 99.6% i na Yield wygladac jeszcze na zielono).
+
+9. Metryki specyficzne dla CxCy (gdy zaznaczone sa wylacznie testy CxCy):
+   - CX Mean / CY Mean   : srednie polozenie punktu barwy dla kazdej komorki
+                           (wykrywa przesuniecie barwy na danym LED / Site).
+   - CX Sigma / CY Sigma : rozrzut barwy w osi X i Y (wykrywa niestabilny
+                           odczyt sensora optycznego lub brudny swiatlowod).
+   - Yield (%) / Fails   : jak wyzej (ocena wzgledem wielokata granic).
+
+
+D. JAK CZYTAC WZORCE NA HEATMAPIE I W TABELI PIVOT (SCIAGA DIAGNOSTYCZNA)
+-------------------------------------------------------------------------
+1. CALY POZIOMY WIERSZ SWIECI (np. caly wiersz Site 3):
+   -> Problem globalny gniazda (zasilanie, masa, glowny przelacznik/multimetr,
+      krzywy docisk calego adaptera lub bledna kalibracja Site 3).
+
+2. CALA PIONOWA KOLUMNA SWIECI (np. kolumna LED_7 na wszystkich Site'ach):
+   -> Problem po stronie samej plytki / procesu produkcji (np. dany komponent
+      na PCB, wada lutowania na tej pozycji, blad w projekcie albo za ciasny
+      limit w programie testowym).
+
+3. POJEDYNCZA KOMORKA SWIECI (np. tylko Site 2 x LED_4):
+   -> Lokalna usterka mechaniczna/optyczna w jednym miejscu adaptera:
+      zabrudzona lub skrzywiona pojedyncza igla, uszkodzony swiatlowod albo
+      sensor optyczny na tym jednym kanale tego jednego gniazda.
+
+4. WIERSZ I KOLUMNA PODSUMOWANIA (ostatni wiersz i ostatnia kolumna, pogrubione):
+   -> Zbiorcze podsumowanie dla calego gniazda (prawa kolumna) i dla calego
+      testu (dolny wiersz). Pozwala szybko porownac ogolna kondycje gniazd.
+
+5. FILTR "Min n" I OZNACZENIA "(n=...)":
+   -> Ustawienie np. Min n = 10 maskuje komorki z mniejsza liczba probek
+      jako "— (n=3)", zeby pojedyncze retesty lub warunkowe kroki nie
+      przeklamywaly srednich i kolorow na heatmapie.
+   -> Dopisek "(n=7)" przy wartosci i ostrzezenie w tooltipie sygnalizuja
+      mala probe, ktora trzeba interpretowac ostroznie.
+
+6. DWUKLIK NA DOWOLNEJ KOMORCE TABELI PIVOT:
+   -> Natychmiast otwiera ten test na zakladce Plots (dla wszystkich Site'ow),
+      gdzie mozesz obejrzec przebieg w czasie (Sequence), histogram i boxplot.
