@@ -1,51 +1,83 @@
-## About
-Data analyzer processes measurement log files in a folder (or subfolders) and displays selected measurement in a sequence plot or normal distribution plot.
+# Data Analyzer
 
-## How to use
-1. Select a log type in a combo box. Currently handled types are:
-    - SPEA: each line has testname and cavity. Line with subtest result is given as \_, site, testName1, \_, \_, testName2, \_, \_, measuredValue, lowerLimit, upperLimit, \*\_. Example:
-    ``ANL;1;C198;404;1;CAPC198 100pF 10% -10%;;PASS;1.097657e-10;7.500000e-11;1.250000e-10;F;37 307 ;583``
-    ";" is a separator character. "\_" represents not needed value, "\*_" represents some number of not needed values.
+A PySide6 desktop application for analyzing manufacturing tester log files, evaluating statistical process capability (SPC/MSA), conducting batch yield and defect analysis (Yield & Pareto), performing multi-test cross-site comparisons (Pivot), and generating interactive HTML and vector PDF reports.
 
-    - FWK: a file has a header and measurements. Header must include line "Test Socket Index;[ID];..." which determines cavity of the test. Example:
-    ``Test Socket Index;1;;;;;;;;;``    
-    Line with subtest result is given as \_, testName, \*\_, measuredValue, \_, lowerLimit, upperLimit, \_. Example:
-    ``13;VDD_5V;Passed;06-08-1998;01:23:17;0.039621;4.936198;[V];4.750;5.250;-``
-    ";" is a separator character. "\_" represents not needed value, "\*_" represents some number of not needed values.
+## Requirements
 
-    -TestStand XYLEM: a file has a header and measurements. Header must include line "Test Socket Index,[ID]" which determines cavity of the test. Example:
-    ``Test Socket Index,0``
-    Line with subtest result is given as  \_, testName, \_, \_, \_, \_, \_, measuredValue, \_, \_, lowerLimit, upperLimit, \*\_. Example:
-    ``4.3.5: Chek Voltage,P04.003: Vdc BUS,Passed,2024/01/13,"00:18:27,759",0.510778,285.587410,[VDC],GELE,120.000000,350.000000,,1073676293,VISA Read in Keithley.,NumericLimitTest``
-    "," is a separator character. "\_" represents not needed value, "\*_" represents some number of not needed values.
-    
-    - Column file: First line of a file is a header and below that are measurements. Example:
-    ``L1-1[H];1.499917e-02;4.800180e-02;``
-    ``1.682167e-02``
-    ``1.671479e-02``
-    ``1.664199e-02``
-    First line is a header: testName;lowerLimit;upperLimit.
-    Each line below header must contain 1 measurement value.
-2. Click button "Open logs folder" and select folder with result log files. Untoggling *Search subfolders* will search logs only in given folder. It is highly advised to paste folder path into *Directory* input in the open folder modal and confrim it with *Enter* key.
-3. After logs are processed, select a test from list. Statistical data will be displayed in the text fields and plot will be generated. Clicking on a point in a Sequence plot will show a label with value, measurement and serial number of the sample. It will also be copied into clipboard.
-4. Plot can be adjusted with the navbar above the plot and buttons below it:
-- **Site** - draw all of the sites or one of them,
-- **Values in limits** - draw only values between limits,
-- **Order** - select *Date* to draw a plot with overlapping series, select *Sites* to draw series next to each other,
-- **Change Y scale** - toggle / untoggle semilog scale of Y axis,
-- **Change plot type** - switch between series plot and normal distribuition plot.
-5. Click *Open plot in new window* to open current plot in new window.
-6. Tests can be filtered out with regex pattern.
-7. Click Generate Report button to generate a html report. User can parametrize select tests, sites and order of points on the sequence plot
+* Python 3.11+
+* PySide6 (including PySide6-Addons / QtWebEngine)
+* pandas
+* numpy
+* plotly
+* pytest (for executing test suites)
 
-## Language
-Program is written with python (3.11). Used packages:
-- PyQt5
-- matplotlib
-- numpy
-- seaborn
+## Launching
 
-## How to run?
-Install python. Required version is at least 3.11. Preferable version is 3.12.10
-Install all required modules listed in requirements.txt and run mainGUI.pyw
-You can check the program with example *SPEA* logs in the *exampleLogs_SPEA* folder
+Run the application:
+
+```bash
+python main.pyw
+```
+
+Run test suite:
+
+```bash
+pytest
+```
+
+## Architecture and Data Flow
+
+The project is structured into three primary layers: data ingestion & processing (`src/`), reporting engine (`src/report*.py`, `src/ui/pdfExporter.py`, `src/ui/reportCoordinator.py`), and the user interface (`src/ui/`).
+
+### 1. Log Ingestion & Data Management
+
+* `src/dataSchemas.py` — Column schemas for scalar measurements (`SCALAR_COLUMNS`), chromaticity coordinates (`CXCY_COLUMNS`), and the fallback product variant string (`DEFAULT_VARIANT`).
+* `src/dataProcessorAbstract.py` — Base interface for log file parsers.
+* `src/dataProcessorSpea.py`, `src/dataProcessorFwk.py`, `src/dataProcessorGrugliasco.py` — Dedicated log parsers for supported test platforms.
+* `src/measurementEngine.py` — Core ingestion engine. Orchestrates worker processes (`multiprocessing.Pool`), handles user-initiated abort requests without corrupting previously loaded data, and compiles the global test map: `dict[testName, pd.DataFrame]`.
+* `src/limitSets.py` — Detects, segments, and isolates distinct limit sets within a single test step (e.g., LED ON vs. OFF states), and performs in-limits row filtering.
+
+### 2. Analytics & Plot Generation
+
+* `src/siFormatter.py` — Automatic metric SI unit scaling (n, u, m, k, M) and dynamic logarithmic scale ratio detection.
+* `src/processCalculator.py` — Core SPC calculations (Yield, DPMO, Fail L/H, Mean, Sigma Overall/Within, Cp, Cpk, Pp, Ppk, Ppk NP, Tol. Util., Centering, Site Delta, Skewness, Kurtosis) and presentation formatting.
+* `src/plotGenerator.py` — Plotly figure generation for individual test analyses (Sequence, Capability/Histogram, Boxplot, CxCy chromaticity) with serial number highlighting and isolation.
+* `src/yieldParetoAnalyzer.py` — Batch-level yield analysis (Board Yield, Measurement Yield, test summary tables, Pareto bar/cumulative defect curves, and test exclusion logic).
+* `src/pivotAnalyzer.py` — Computes `Site x Test` and `Variant x Test` matrix aggregations, deviation metrics, and renders heatmaps alongside overlay comparison charts.
+
+### 3. Reporting Engine (HTML & PDF)
+
+* `src/reportTheme.py` — Restyles dark desktop figures into print-ready light-mode documents, converts WebGL `scattergl` traces to vector SVG `scatter`, applies Min-Max decimation preserving 100% of out-of-spec failures, and formats container-anchored legends to prevent layout collisions.
+* `src/reportBuilder.py` — Multi-threaded builder compiling self-contained interactive HTML documents for Plots, Yield & Pareto, and Pivot tabs (supporting customer MSA layouts, variant breakdowns, SN traceability tables, and A4 Landscape Bento grids).
+* `src/ui/pdfExporter.py` — Headless report generation worker (`ReportGenerationWorker`) and vector PDF printer (`PdfReportExporter`) using an offscreen `QWebEngineView`.
+* `src/ui/reportCoordinator.py` — Orchestrates file save dialogs, modal progress indicators, cancellation signals, and sequential HTML-to-PDF export pipelines.
+
+### 4. User Interface (`src/ui/`)
+
+* `mainWindow.py` — Central application window (`DataAnalyzerWindow`). Integrates `MeasurementEngine`, `SidebarPanel`, `WorkspacePanel`, `ReportCoordinator`, `ThemeManager`, and the bottom status bar containing loading progress, the Abort button, and the Dark/Light theme toggle.
+* `themeManager.py` — Application-wide theme singleton managing persistent Dark/Light states via `QSettings`, system `QPalette`, centralized QSS rules, and live desktop Plotly figure restyling.
+* `workers.py` — Background `QThread` workers for log ingestion (`LogLoaderWorker`) and batch yield calculation (`YieldAnalysisWorker`).
+* `widgets/sidebarPanel.py` — Platform selector, directory picker, test list navigation, and embedded `StatsPanel`.
+* `widgets/statsPanel.py` — Grid displaying process metrics with dynamic status thresholds and the diagnostic documentation modal (`StatsGuideDialog`).
+* `widgets/workspacePanel.py` — Workspace tab container: `Plots`, `Yield & Pareto`, `Pivot & Multi-Test`, and `Raw data`.
+* `widgets/plotlyView.py` — Embedded `QWebEngineView` chart component with interactive point-inspection cards, clipboard PNG export, and lazy theme re-rendering for background tabs.
+* `widgets/yieldParetoTab.py` — Yield dashboard featuring KPI summary cards, interactive Pareto charts, noise-test exclusion controls, and direct drill-downs to the `Plots` tab.
+* `widgets/pivotTab.py` — Multi-test matrix dashboard featuring Heatmap and Overlay views with Shift+Click multi-selection.
+* `widgets/reportDialogs.py` — Tab-specific configuration dialogs for report exports, supporting range selection (`Shift + Click`).
+* `widgets/dataTableModel.py` — Generic `QAbstractTableModel` supporting text search, regex expressions, SI numeric ranges, and timestamp filtering.
+* `widgets/exportActionsBar.py` — Unified toolbar providing "Copy plot", "Export CSV", and "Generate report" actions.
+* `widgets/folderBrowserDialog.py` — Custom directory selector with real-time file matching validation.
+
+## Key Features
+
+* Multiple log formats supported (SPEA + different Teststand types) with incremental directory appending and safe, non-blocking loading aborts.
+* Multi-dimensional filtering by Test Site, Product Variant, Specification Limit Set, and Serial Number (golden unit isolation).
+* Deep single-test diagnostics (Sequence run charts, Capability histograms, Boxplots, and LED CxCy bin diagrams) plus interactive raw data filtering and CSV exports.
+* Batch yield monitoring with noise-step exclusions and instant test drill-down.
+* Multi-test matrix analytics (Site/Variant heatmaps, deviation metrics, and overlay comparison traces).
+* Report generation producing standalone interactive HTML files and vector-based A4 Landscape PDFs.
+* Real-time Dark and Light theme switching with complete state persistence.
+
+## Testing
+
+The `tests/` directory contains unit and integration test suites covering calculations, batch analyzers, the reporting pipeline, modal dialogs, and the theme management system.
