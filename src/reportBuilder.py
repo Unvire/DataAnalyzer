@@ -16,7 +16,9 @@ from src.limitSets import (
     LIMIT_SET_PREFIX,
     extractLimitSets,
     filterByLimitSet,
+    filterEveryNthSample,
     filterRowsInLimits,
+    splitBySamplePart,
 )
 from src.measurementEngine import MeasurementEngine
 from src.pivotAnalyzer import PivotAnalyzer, PivotMatrixResult
@@ -87,6 +89,11 @@ class PlotsReportConfig:
     maxSnTableRows: int = 250
     maxPointsPerTrace: int = 1800
     processorType: str = ''
+    sampleStep: int = 1
+    sampleOffset: int = 1
+    stepPerSite: bool = False
+    splitBySamplePart: bool = False
+    includeSamplePartBreakdown: bool = False
 
 
 @dataclass
@@ -239,9 +246,8 @@ class ReportBuilder:
         buildInteractive = includeInteractiveHtml or (not includePdfHtml)
         detectedVariants = collectSortedVariants(measurements, validTests)
 
-        # Build work items — optionally splitting multi-variant tests into separate cards
-        cardJobs: list[tuple[int, str, str | None, str]] = []
-        cardIdx = 0
+        # Build work items — optionally splitting by variant and/or cyclic sample part (1..N)
+        baseJobs: list[tuple[str, str | None, str]] = []
         for testName in validTests:
             df = measurements[testName]
             if (
@@ -253,11 +259,26 @@ class ReportBuilder:
                 testVars = sorted(df['Variant'].dropna().astype(str).unique().tolist(), key=naturalSortKey)
                 if len(testVars) > 1:
                     for varName in testVars:
-                        cardJobs.append((cardIdx, testName, varName, f'{testName} [{varName}]'))
-                        cardIdx += 1
+                        baseJobs.append((testName, varName, f'{testName} [{varName}]'))
                     continue
-            cardJobs.append((cardIdx, testName, None, testName))
-            cardIdx += 1
+            baseJobs.append((testName, None, testName))
+
+        cardJobs: list[tuple[int, str, str | None, int | None, str]] = []
+        cardIdx = 0
+        for testName, varOverride, baseTitle in baseJobs:
+            if config.sampleStep > 1 and config.splitBySamplePart:
+                for partNum in range(1, config.sampleStep + 1):
+                    cardJobs.append((
+                        cardIdx,
+                        testName,
+                        varOverride,
+                        partNum,
+                        f'{baseTitle} [Part {partNum}/{config.sampleStep}]',
+                    ))
+                    cardIdx += 1
+            else:
+                cardJobs.append((cardIdx, testName, varOverride, None, baseTitle))
+                cardIdx += 1
 
         total = len(cardJobs)
         estPdfCharts = total * max(1, len(config.chartTypes))
@@ -273,8 +294,8 @@ class ReportBuilder:
 
         cardResults: list[tuple[str, list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]] = []
 
-        def _workerTask(job: tuple[int, str, str | None, str]):
-            idx, testName, varOverride, displayTitle = job
+        def _workerTask(job: tuple[int, str, str | None, int | None, str]):
+            idx, testName, varOverride, partOverride, displayTitle = job
             if cancelCheck and cancelCheck():
                 return None
 
@@ -284,6 +305,7 @@ class ReportBuilder:
                 rawDf=measurements[testName],
                 config=config,
                 variantOverride=varOverride,
+                partOverride=partOverride,
                 buildInteractiveSpecs=buildInteractive,
                 buildPdfSpecs=includePdfHtml,
                 pdfMaxPoints=pdfMaxPoints,
@@ -298,7 +320,7 @@ class ReportBuilder:
                         cardResults.append(item)
                     if progressCallback:
                         pct = 5 + int((done / total) * 85)
-                        progressCallback(pct, f'Processed {done}/{total}: {cardJobs[done - 1][3]}')
+                        progressCallback(pct, f'Processed {done}/{total}: {cardJobs[done - 1][4]}')
         else:
             for done, job in enumerate(cardJobs, start=1):
                 if cancelCheck and cancelCheck():
@@ -308,7 +330,7 @@ class ReportBuilder:
                     cardResults.append(item)
                 if progressCallback:
                     pct = 5 + int((done / total) * 85)
-                    progressCallback(pct, f'Processed {done}/{total}: {job[3]}')
+                    progressCallback(pct, f'Processed {done}/{total}: {job[4]}')
 
         if progressCallback:
             progressCallback(92, 'Assembling report HTML...')
@@ -335,6 +357,14 @@ class ReportBuilder:
             ('Limits mode', self._readableLimitMode(config.limitsMode, measurements, validTests)),
             ('Date range', _dateRangeFromMeasurements(measurements, validTests)),
         ]
+        if config.sampleStep > 1:
+            perSiteTag = ' (per site)' if config.stepPerSite and config.site == 'All sites' else ''
+            if config.splitBySamplePart:
+                samplingText = f'Split into {config.sampleStep} cyclic parts (1..{config.sampleStep}){perSiteTag}'
+            else:
+                partNum = max(1, min(config.sampleOffset, config.sampleStep))
+                samplingText = f'Cyclic split: Part {partNum}/{config.sampleStep}{perSiteTag}'
+            metaItems.append(('Sampling', samplingText))
         if config.processorType:
             metaItems.insert(0, ('Log format', config.processorType))
 
@@ -343,7 +373,7 @@ class ReportBuilder:
         if len(cardJobs) > 1:
             tocLinks = [
                 f'<a href="#test-{idx}" class="toc-chip">{idx + 1}. {_esc(dispTitle)}</a>'
-                for idx, _, _, dispTitle in cardJobs
+                for idx, _, _, _, dispTitle in cardJobs
             ]
             bodyParts.append(
                 '<section class="toc-box no-print">'
@@ -407,6 +437,7 @@ class ReportBuilder:
         rawDf: pd.DataFrame,
         config: PlotsReportConfig,
         variantOverride: str | None = None,
+        partOverride: int | None = None,
         buildInteractiveSpecs: bool = True,
         buildPdfSpecs: bool = False,
         pdfMaxPoints: int | None = None,
@@ -432,6 +463,25 @@ class ReportBuilder:
                 df, effectiveLimitsMode = filterByLimitSet(df, config.limitsMode, limitSets)
             else:
                 effectiveLimitsMode = 'All'
+
+        activePart: int | None = None
+        partBreakdownHtml = ''
+        if config.sampleStep > 1 and not df.empty:
+            usePerSite = config.stepPerSite and config.site == 'All sites'
+            activePart = partOverride if partOverride is not None else max(1, min(config.sampleOffset, config.sampleStep))
+
+            if config.includeSamplePartBreakdown and partOverride is None:
+                partBreakdownHtml = self._renderPerPartMetricsTable(
+                    baseDf=df,
+                    step=config.sampleStep,
+                    perSite=usePerSite,
+                    activePart=activePart,
+                    limitsMode=effectiveLimitsMode,
+                    inLimitsOnly=config.inLimitsOnly,
+                    calculator=calculator,
+                )
+
+            df = filterEveryNthSample(df, step=config.sampleStep, offset=activePart, perSite=usePerSite)
 
         highlightSn = ''
         snNote = ''
@@ -476,7 +526,6 @@ class ReportBuilder:
         metrics = calculator.calculate(evalDf, limitsMode=effectiveLimitsMode)
         metricsHtml = self._renderTestMetricsTable(metrics, calculator, config.metricsMode, isCxCy)
 
-        # Per-variant breakdown table inside card when multiple variants are combined
         cardVariants = (
             sorted(evalDf['Variant'].dropna().astype(str).unique().tolist(), key=naturalSortKey)
             if 'Variant' in evalDf.columns
@@ -519,9 +568,9 @@ class ReportBuilder:
         if nCharts == 3:
             gridClass = 'charts-grid three-bento'
             slotConfigs = [
-                (996, 232, True),   # top full-width (Sequence)
-                (486, 245, False),  # bottom-left (Capability)
-                (486, 245, False),  # bottom-right (Boxplot)
+                (996, 232, True),
+                (486, 245, False),
+                (486, 245, False),
             ]
             syncPairs = [(1, 2)]
         elif nCharts == 2:
@@ -538,7 +587,7 @@ class ReportBuilder:
 
         interCharts: list[tuple[str, dict[str, Any]]] = []
         pdfCharts: list[tuple[str, dict[str, Any]]] = []
-        slotMeta: list[tuple[str, int, bool]] = []  # (chartId, pdfWidth, spanFull)
+        slotMeta: list[tuple[str, int, bool]] = []
 
         for cIdx, chartType in enumerate(chartList):
             expectedWidth, baseHeight, spanFull = slotConfigs[cIdx]
@@ -582,7 +631,6 @@ class ReportBuilder:
 
         refCharts = interCharts if buildInteractiveSpecs else pdfCharts
 
-        # Equalize heights for side-by-side chart pairs so boxes align flush with zero bottom void
         for idxA, idxB in syncPairs:
             hA = int(refCharts[idxA][1]['layout'].get('height', 300))
             hB = int(refCharts[idxB][1]['layout'].get('height', 300))
@@ -630,10 +678,13 @@ class ReportBuilder:
             badges.append('<span class="badge badge-blue">CxCy</span>')
         if selectedLimitLabel:
             badges.append(f'<span class="badge badge-blue">{_esc(selectedLimitLabel)}</span>')
+        if config.sampleStep > 1 and activePart is not None:
+            psTag = ' • per site' if (config.stepPerSite and config.site == 'All sites') else ''
+            badges.append(f'<span class="badge badge-blue">Part {activePart}/{config.sampleStep}{psTag}</span>')
         if snNote:
             badges.append(f'<span class="badge badge-amber">{_esc(snNote)}</span>')
 
-        cardCls = 'test-card allow-break' if (snTableHtml or variantBreakdownHtml) else 'test-card'
+        cardCls = 'test-card allow-break' if (snTableHtml or variantBreakdownHtml or partBreakdownHtml) else 'test-card'
         cardHtml = (
             f'<section id="test-{testIndex}" class="{cardCls}">'
             f'<div class="card-header">'
@@ -643,11 +694,87 @@ class ReportBuilder:
             f'{inLimitsBanner}'
             f'{metricsHtml}'
             f'{variantBreakdownHtml}'
+            f'{partBreakdownHtml}'
             f'{chartsHtml}'
             f'{snTableHtml}'
             f'</section>'
         )
         return cardHtml, interCharts, pdfCharts
+
+    @staticmethod
+    def _renderPerPartMetricsTable(
+        baseDf: pd.DataFrame,
+        step: int,
+        perSite: bool,
+        activePart: int | None,
+        limitsMode: str,
+        inLimitsOnly: bool,
+        calculator: ProcessParameterCalculator,
+    ) -> str:
+        parts = splitBySamplePart(baseDf, step=step, perSite=perSite)
+        if not parts:
+            return ''
+
+        isCxCy = MeasurementEngine.isCxCyDataFrame(baseDf)
+        rowsHtml: list[str] = []
+
+        if isCxCy:
+            headers = ['Part', 'Samples', 'Fails', 'Yield', 'CX Mean', 'CY Mean']
+            for partNum, sub in parts:
+                evalSub = (
+                    filterRowsInLimits(sub, limitsMode=limitsMode, calculator=calculator)[0]
+                    if inLimitsOnly else sub
+                )
+                m = calculator.calculate(evalSub, limitsMode=limitsMode, includeShapeStats=False)
+                failCls = 'st-bad' if m.failTotal > 0 else 'st-ok'
+                rowCls = ' class="summary-row"' if partNum == activePart else ''
+                rowsHtml.append(
+                    f'<tr{rowCls}>'
+                    f'<td class="row-head">Part #{partNum}/{step}</td>'
+                    f'<td class="num">{m.validSamples:,}</td>'
+                    f'<td class="num {failCls}">{m.failTotal:,}</td>'
+                    f'<td class="num {_yieldStatus(m.yieldPct)}">{_formatFloat(m.yieldPct, ".2f", "%")}</td>'
+                    f'<td class="num">{_formatFloat(m.cxMean, ".5f")}</td>'
+                    f'<td class="num">{_formatFloat(m.cyMean, ".5f")}</td>'
+                    f'</tr>'
+                )
+        else:
+            headers = ['Part', 'Samples', 'Fails', 'Yield', 'Mean', 'Sigma', 'Ppk', 'Cpk']
+            for partNum, sub in parts:
+                evalSub = (
+                    filterRowsInLimits(sub, limitsMode=limitsMode, calculator=calculator)[0]
+                    if inLimitsOnly else sub
+                )
+                m = calculator.calculate(evalSub, limitsMode=limitsMode, includeShapeStats=False)
+                failCls = 'st-bad' if m.failTotal > 0 else 'st-ok'
+                meanStr = formatSiValue(m.mean, precision=4) if m.mean is not None else '—'
+                sigStr = formatSiValue(m.sigmaOverall, precision=4) if m.sigmaOverall is not None else '—'
+                rowCls = ' class="summary-row"' if partNum == activePart else ''
+                rowsHtml.append(
+                    f'<tr{rowCls}>'
+                    f'<td class="row-head">Part #{partNum}/{step}</td>'
+                    f'<td class="num">{m.validSamples:,}</td>'
+                    f'<td class="num {failCls}">{m.failTotal:,}</td>'
+                    f'<td class="num {_yieldStatus(m.yieldPct)}">{_formatFloat(m.yieldPct, ".2f", "%")}</td>'
+                    f'<td class="num">{_esc(meanStr)}</td>'
+                    f'<td class="num">{_esc(sigStr)}</td>'
+                    f'<td class="num {_capabilityStatus(m.ppk)}">{_formatFloat(m.ppk, ".2f")}</td>'
+                    f'<td class="num {_capabilityStatus(m.cpk)}">{_formatFloat(m.cpk, ".2f")}</td>'
+                    f'</tr>'
+                )
+
+        headHtml = ''.join(
+            f'<th class="{"num" if i > 0 else ""}">{_esc(h)}</th>'
+            for i, h in enumerate(headers)
+        )
+        modeSuffix = ' (per site)' if perSite else ''
+        return (
+            f'<div class="subtable-block" style="margin-bottom:10px;">'
+            f'<div class="subtable-title">Per-Part Breakdown ({step} cyclic parts{modeSuffix})</div>'
+            f'<table class="data-table compact"><thead><tr>{headHtml}</tr></thead>'
+            f'<tbody>{"".join(rowsHtml)}</tbody></table>'
+            f'</div>'
+        )
 
     @staticmethod
     def _renderPerVariantMetricsTable(evalDf:pd.DataFrame, variants:list[str], isCxCy:bool, limitsMode:str, calculator:ProcessParameterCalculator) -> str:

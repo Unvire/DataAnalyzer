@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from src.ui.mainWindow import DataAnalyzerWindow
 from src.ui.themeManager import ThemeManager
 
-VERSION = '2.0.0'
+VERSION = '2.1.0'
 _CRASH_LOG_HANDLE = None
 
 

@@ -7,10 +7,10 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption
+from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, filterEveryNthSample
 from src.measurementEngine import MeasurementEngine
 from src.pivotAnalyzer import PivotAnalyzer
 from src.processCalculator import ProcessParameterCalculator
@@ -105,6 +105,7 @@ class PlotsReportDialog(QDialog):
         self._populateTestList()
         self._syncLimitOptions()
         self._updateVariantControls()
+        self._updateSamplingControls()
 
     def _buildUi(self):
         root = QVBoxLayout(self)
@@ -240,6 +241,40 @@ class PlotsReportDialog(QDialog):
         self.inLimitsCheck = QCheckBox('Only in-limits values (recalculate stats without outliers)')
         self.inLimitsCheck.setChecked(bool(self._currentOptions.get('valuesInLimits', False)))
 
+        samplingRow = QHBoxLayout()
+        samplingRow.setSpacing(6)
+
+        initStep = max(1, int(self._currentOptions.get('sampleStep', 1)))
+        initOffset = max(1, min(int(self._currentOptions.get('sampleOffset', 1)), initStep))
+
+        self.sampleStepSpin = QSpinBox()
+        self.sampleStepSpin.setRange(1, 999)
+        self.sampleStepSpin.setSpecialValueText('Off')
+        self.sampleStepSpin.setValue(initStep)
+        self.sampleStepSpin.setToolTip('Number of cyclic parts to divide measurements into (1 = Off).')
+
+        self.sampleOffsetSpin = QSpinBox()
+        self.sampleOffsetSpin.setRange(1, initStep)
+        self.sampleOffsetSpin.setPrefix('#')
+        self.sampleOffsetSpin.setValue(initOffset)
+        self.sampleOffsetSpin.setToolTip('Which cyclic part (1..N) to include in charts.')
+
+        self.stepPerSiteCheck = QCheckBox('Per site')
+        self.stepPerSiteCheck.setChecked(bool(self._currentOptions.get('stepPerSite', False)))
+        self.stepPerSiteCheck.setToolTip('Count 1..N independently within each Site (active for All sites).')
+
+        samplingRow.addWidget(QLabel('N:'))
+        samplingRow.addWidget(self.sampleStepSpin)
+        samplingRow.addWidget(QLabel('Part:'))
+        samplingRow.addWidget(self.sampleOffsetSpin)
+        samplingRow.addWidget(self.stepPerSiteCheck)
+        samplingRow.addStretch(1)
+
+        self.splitByPartCheck = QCheckBox('Split into separate report sections per part (1..N)')
+        self.splitByPartCheck.setChecked(False)
+        self.partBreakdownCheck = QCheckBox('Include per-part metrics table (1..N) inside test cards')
+        self.partBreakdownCheck.setChecked(True)
+
         optsForm.addRow('Metrics:', self.metricsCombo)
         optsForm.addRow('Variant:', self.variantCombo)
         optsForm.addRow('Limits:', self.limitsCombo)
@@ -315,6 +350,11 @@ class PlotsReportDialog(QDialog):
         self.variantCombo.currentIndexChanged.connect(self._onVariantChanged)
         self.splitByVariantCheck.toggled.connect(self._updateVariantControls)
 
+        self.sampleStepSpin.valueChanged.connect(self._onSamplingChanged)
+        self.sampleOffsetSpin.valueChanged.connect(self._onSamplingChanged)
+        self.stepPerSiteCheck.toggled.connect(self._onSamplingChanged)
+        self.splitByPartCheck.toggled.connect(self._updateSamplingControls)
+
         self.selCurrentBtn.clicked.connect(self._selectCurrentOnly)
         self.selFailingBtn.clicked.connect(self._selectFailingTests)
         self.selLowPpkBtn.clicked.connect(self._selectLowPpkTests)
@@ -323,6 +363,36 @@ class PlotsReportDialog(QDialog):
 
         self.buttonBox.accepted.connect(self._onAccept)
         self.buttonBox.rejected.connect(self.reject)
+
+    def _onSamplingChanged(self, *_):
+        self._quickMetricsCache = None
+        self._updateSamplingControls()
+
+    def _updateSamplingControls(self, *_):
+        step = self.sampleStepSpin.value()
+        active = step > 1
+
+        self.sampleOffsetSpin.blockSignals(True)
+        self.sampleOffsetSpin.setMaximum(max(1, step))
+        if self.sampleOffsetSpin.value() > step:
+            self.sampleOffsetSpin.setValue(step)
+        self.sampleOffsetSpin.blockSignals(False)
+
+        self.splitByPartCheck.setVisible(active)
+        self.splitByPartCheck.setEnabled(active)
+        if not active and self.splitByPartCheck.isChecked():
+            self.splitByPartCheck.blockSignals(True)
+            self.splitByPartCheck.setChecked(False)
+            self.splitByPartCheck.blockSignals(False)
+
+        isSplit = active and self.splitByPartCheck.isChecked()
+        self.sampleOffsetSpin.setEnabled(active and not isSplit)
+
+        isAllSites = self._currentOptions.get('site', 'All sites') == 'All sites'
+        self.stepPerSiteCheck.setEnabled(active and isAllSites)
+
+        self.partBreakdownCheck.setVisible(active)
+        self.partBreakdownCheck.setEnabled(active and not isSplit)
 
     def _getSelectedVariant(self) -> str:
         return getSelectedVariant(self.variantCombo)
@@ -498,9 +568,12 @@ class PlotsReportDialog(QDialog):
 
         selectedVar = self._getSelectedVariant()
         sameAsTabVar = selectedVar == self._currentOptions.get('variant', 'All variants')
+        step = self.sampleStepSpin.value()
+        offset = self.sampleOffsetSpin.value()
+        perSite = self.stepPerSiteCheck.isChecked() and (self._currentOptions.get('site', 'All sites') == 'All sites')
 
         cache: dict[str, tuple[int, float|None]] = {}
-        if sameAsTabVar and self._batchSummaryDf is not None and not self._batchSummaryDf.empty:
+        if sameAsTabVar and step <= 1 and self._batchSummaryDf is not None and not self._batchSummaryDf.empty:
             for _, row in self._batchSummaryDf.iterrows():
                 tName = str(row['TestName'])
                 if tName in self._measurements:
@@ -527,6 +600,8 @@ class PlotsReportDialog(QDialog):
                     sub = sub[sub['Variant'].astype(str) == selectedVar]
                 if site != 'All sites' and 'Site' in sub.columns:
                     sub = sub[sub['Site'].astype(str) == site]
+                if step > 1 and not self.splitByPartCheck.isChecked():
+                    sub = filterEveryNthSample(sub, step=step, offset=offset, perSite=perSite)
                 if sub.empty:
                     continue
                 m = calc.calculate(sub, limitsMode=limits, includeShapeStats=False)
@@ -604,6 +679,11 @@ class PlotsReportDialog(QDialog):
             onlySn=self.onlySnCheck.isChecked(),
             includeSnTable=self.snTableCheck.isChecked(),
             processorType=self._processorType,
+            sampleStep=self.sampleStepSpin.value(),
+            sampleOffset=self.sampleOffsetSpin.value(),
+            stepPerSite=self.stepPerSiteCheck.isChecked() and self.stepPerSiteCheck.isEnabled(),
+            splitBySamplePart=self.splitByPartCheck.isChecked() and self.splitByPartCheck.isEnabled(),
+            includeSamplePartBreakdown=self.partBreakdownCheck.isChecked() and self.partBreakdownCheck.isEnabled(),
         )
 
     def getOutputFormat(self) -> str:

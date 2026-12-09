@@ -332,3 +332,42 @@ def filterRowsInLimits(df:pd.DataFrame|None, limitsMode:str='All', calculator: P
     if excludedCount == 0:
         return df, totalRows, 0
     return df[~failMask], totalRows, excludedCount
+
+def filterEveryNthSample(df:pd.DataFrame, step:int=1, offset:int=1, perSite:bool=False) -> pd.DataFrame:
+    """
+    Sorts samples by date and returns every n-th sample
+    """
+    if df is None or df.empty or step <= 1:
+        return df
+
+    targetPart = max(1, min(int(offset), int(step)))
+    ordered, partIds = _orderedWithPartIds(df, step=int(step), perSite=perSite)
+    return ordered.iloc[partIds == targetPart].reset_index(drop=True)
+
+def splitBySamplePart(df:pd.DataFrame, step:int, perSite:bool=False) -> list[tuple[int, pd.DataFrame]]:
+    if df is None or df.empty or step <= 1:
+        return []
+
+    nParts = int(step)
+    ordered, partIds = _orderedWithPartIds(df, step=nParts, perSite=perSite)
+    result: list[tuple[int, pd.DataFrame]] = []
+    for partNum in range(1, nParts + 1):
+        sub = ordered.iloc[partIds == partNum]
+        if not sub.empty:
+            result.append((partNum, sub.reset_index(drop=True)))
+    return result
+
+def _orderedWithPartIds(df:pd.DataFrame, step:int, perSite:bool=False) -> tuple[pd.DataFrame, np.ndarray]:
+    ordered = (
+        df.sort_values('TestDate', kind='mergesort')
+        if 'TestDate' in df.columns
+        else df
+    )
+    if perSite and 'Site' in ordered.columns and ordered['Site'].nunique(dropna=False) > 1:
+        positions = ordered.groupby(ordered['Site'].astype(str), sort=False).cumcount().to_numpy()
+    else:
+        positions = np.arange(len(ordered), dtype=np.int64)
+
+    partIds = (positions % int(step)) + 1
+    return ordered, partIds
+    

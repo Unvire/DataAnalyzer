@@ -5,8 +5,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.limitSets import LimitSetOption
@@ -170,10 +170,47 @@ class WorkspacePanel(QWidget):
         self.snMatchLabel = QLabel('')
         self.snMatchLabel.setProperty('muted', True)
 
+        self.cyclicSplitFrame = QFrame()
+        self.cyclicSplitFrame.setObjectName('cyclicSplitFrame')
+        cyclicLayout = QHBoxLayout(self.cyclicSplitFrame)
+        cyclicLayout.setContentsMargins(8, 2, 8, 2)
+        cyclicLayout.setSpacing(6)
+
+        self.sampleStepLabel = QLabel('Split (N):')
+        self.sampleStepSpinBox = QSpinBox()
+        self.sampleStepSpinBox.setRange(1, 999)
+        self.sampleStepSpinBox.setSpecialValueText('Off')
+        self.sampleStepSpinBox.setValue(1)
+        self.sampleStepSpinBox.setToolTip(
+            'Divide chronologically sorted measurements into N cyclic parts (1 = Off).'
+        )
+
+        self.sampleOffsetLabel = QLabel('Part:')
+        self.sampleOffsetSpinBox = QSpinBox()
+        self.sampleOffsetSpinBox.setRange(1, 1)
+        self.sampleOffsetSpinBox.setPrefix('#')
+        self.sampleOffsetSpinBox.setValue(1)
+        self.sampleOffsetSpinBox.setToolTip('Select which cyclic part (1..N) to display.')
+
+        self.stepPerSiteCheckBox = QCheckBox('Per site')
+        self.stepPerSiteCheckBox.setToolTip(
+            'Count 1..N independently inside each Site (active when Site = All sites).'
+        )
+
+        cyclicLayout.addWidget(self.sampleStepLabel)
+        cyclicLayout.addWidget(self.sampleStepSpinBox)
+        cyclicLayout.addWidget(self.sampleOffsetLabel)
+        cyclicLayout.addWidget(self.sampleOffsetSpinBox)
+        cyclicLayout.addWidget(self.stepPerSiteCheckBox)
+
         snRow.addWidget(self.snFilterLabel)
         snRow.addWidget(self.snFilterEdit, 1)
         snRow.addWidget(self.onlySnButton)
         snRow.addWidget(self.snMatchLabel)
+        snRow.addSpacing(8)
+        snRow.addWidget(self.cyclicSplitFrame)
+
+        self._applyCyclicFrameStyle()
 
         self.plotView = PlotlyView()
 
@@ -257,7 +294,7 @@ class WorkspacePanel(QWidget):
         self.tabs.currentChanged.connect(self._onTabChanged)
 
         self.plotTypeComboBox.currentTextChanged.connect(self._onPlotTypeChanged)
-        self.siteComboBox.currentTextChanged.connect(self._emitOptionsChanged)
+        self.siteComboBox.currentTextChanged.connect(self._onSiteChanged)
         self.variantComboBox.currentTextChanged.connect(self._emitOptionsChanged)
         self.orderByComboBox.currentTextChanged.connect(self._emitOptionsChanged)
         self.limitsComboBox.currentIndexChanged.connect(self._emitOptionsChanged)
@@ -267,6 +304,10 @@ class WorkspacePanel(QWidget):
         self.snFilterEdit.textChanged.connect(lambda _: self._snFilterTimer.start())
         self.snFilterEdit.returnPressed.connect(self._onSnReturnPressed)
         self.onlySnButton.toggled.connect(self._emitOptionsChanged)
+
+        self.sampleStepSpinBox.valueChanged.connect(self._onSampleStepChanged)
+        self.sampleOffsetSpinBox.valueChanged.connect(self._emitOptionsChanged)
+        self.stepPerSiteCheckBox.toggled.connect(self._emitOptionsChanged)
 
         self.rawSearchEdit.textChanged.connect(lambda _: self._rawFilterTimer.start())
         self.rawRegexButton.toggled.connect(self._applyRawDataFilter)
@@ -284,7 +325,40 @@ class WorkspacePanel(QWidget):
         self.yieldParetoTab.generateReportRequested.connect(self.generateYieldReportRequested.emit)
         self.pivotTab.generateReportRequested.connect(self.generatePivotReportRequested.emit)
 
+    def _onSiteChanged(self, *_):
+        self._updateSamplingControlStates()
+        self._emitOptionsChanged()
+
+    def _onSampleStepChanged(self, step: int):
+        self.sampleOffsetSpinBox.blockSignals(True)
+        self.sampleOffsetSpinBox.setMaximum(max(1, step))
+        if self.sampleOffsetSpinBox.value() > step:
+            self.sampleOffsetSpinBox.setValue(step)
+        self.sampleOffsetSpinBox.blockSignals(False)
+        self._updateSamplingControlStates()
+        self._emitOptionsChanged()
+
+    def _updateSamplingControlStates(self):
+        stepActive = self._controlsEnabled and (self.sampleStepSpinBox.value() > 1)
+        isAllSites = self.siteComboBox.currentText() == 'All sites'
+        self.sampleStepLabel.setEnabled(self._controlsEnabled)
+        self.sampleStepSpinBox.setEnabled(self._controlsEnabled)
+        self.sampleOffsetLabel.setEnabled(stepActive)
+        self.sampleOffsetSpinBox.setEnabled(stepActive)
+        self.stepPerSiteCheckBox.setEnabled(stepActive and isAllSites)
+
+    def _applyCyclicFrameStyle(self):
+        c = ThemeManager.instance().colors()
+        self.cyclicSplitFrame.setStyleSheet(
+            f'#cyclicSplitFrame {{'
+            f'  background-color: {c.surfaceBg};'
+            f'  border: 1px solid {c.border};'
+            f'  border-radius: 5px;'
+            f'}}'
+        )
+
     def _onThemeChanged(self, *_):
+        self._applyCyclicFrameStyle()
         matchedCount, matchedSites, hasQuery = self._snMatchState
         self.setSnMatchInfo(matchedCount, matchedSites, hasQuery)
 
@@ -509,6 +583,9 @@ class WorkspacePanel(QWidget):
             'logScale': self.logScaleButton.isChecked(),
             'snQuery': self.snFilterEdit.text().strip(),
             'onlySn': self.onlySnButton.isChecked(),
+            'sampleStep': self.sampleStepSpinBox.value(),
+            'sampleOffset': self.sampleOffsetSpinBox.value(),
+            'stepPerSite': self.stepPerSiteCheckBox.isChecked() and self.stepPerSiteCheckBox.isEnabled(),
         }
 
     def clear(self):
@@ -526,6 +603,19 @@ class WorkspacePanel(QWidget):
         self.onlySnButton.setChecked(False)
         self.onlySnButton.blockSignals(False)
         self.setSnMatchInfo(0, 0, hasQuery=False)
+
+        self.sampleStepSpinBox.blockSignals(True)
+        self.sampleStepSpinBox.setValue(1)
+        self.sampleStepSpinBox.blockSignals(False)
+
+        self.sampleOffsetSpinBox.blockSignals(True)
+        self.sampleOffsetSpinBox.setRange(1, 1)
+        self.sampleOffsetSpinBox.setValue(1)
+        self.sampleOffsetSpinBox.blockSignals(False)
+
+        self.stepPerSiteCheckBox.blockSignals(True)
+        self.stepPerSiteCheckBox.setChecked(False)
+        self.stepPerSiteCheckBox.blockSignals(False)
 
         self.rawSearchEdit.blockSignals(True)
         self.rawSearchEdit.clear()

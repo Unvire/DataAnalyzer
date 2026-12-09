@@ -9,7 +9,14 @@ from src.ui.widgets.sidebarPanel import SidebarPanel
 from src.ui.widgets.workspacePanel import WorkspacePanel
 from src.ui.workers import LogLoaderWorker
 from src.processCalculator import ProcessParameterCalculator
-from src.limitSets import LIMIT_SET_PREFIX, LimitSetOption, extractLimitSets, filterByLimitSet, filterRowsInLimits
+from src.limitSets import (
+    LIMIT_SET_PREFIX,
+    LimitSetOption,
+    extractLimitSets,
+    filterByLimitSet,
+    filterEveryNthSample,
+    filterRowsInLimits,
+)
 from src.ui.reportCoordinator import ReportCoordinator
 from src.ui.widgets.reportDialogs import PivotReportDialog, PlotsReportDialog, YieldReportDialog
 from src.ui.themeManager import ThemeManager
@@ -259,6 +266,17 @@ class DataAnalyzerWindow(QMainWindow):
             self._currentLimitSets,
         )
 
+        sampleStep = options.get('sampleStep', 1)
+        sampleOffset = options.get('sampleOffset', 1)
+        stepPerSite = options.get('stepPerSite', False) and (selectedSite == 'All sites')
+        if sampleStep > 1 and not filteredDf.empty:
+            filteredDf = filterEveryNthSample(
+                filteredDf,
+                step=sampleStep,
+                offset=sampleOffset,
+                perSite=stepPerSite,
+            )
+
         snQuery = options['snQuery']
         onlySn = options['onlySn']
         highlightSn = ''
@@ -328,6 +346,10 @@ class DataAnalyzerWindow(QMainWindow):
 
         totalTests = len(self.engine.getMeasurements())
         varStatus = f', Variant: {selectedVariant}' if selectedVariant != 'All variants' else ''
+        stepStatus = (
+            f'  |  Part #{sampleOffset}/{sampleStep}{" (per site)" if stepPerSite else ""}'
+            if sampleStep > 1 else ''
+        )
         snStatus = f'  |  SN: {snQuery} ({"isolated" if onlySn else "highlighted"})' if snQuery else ''
         trimStatus = (
             f'  |  In-limits: {len(statsDf):,}/{len(filteredDf):,}'
@@ -336,7 +358,7 @@ class DataAnalyzerWindow(QMainWindow):
         )
         self.statusLabel.setText(
             f'Tests: {totalTests:,}  |  Selected: {self._selectedTestName}  |  '
-            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){trimStatus}{snStatus}'
+            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){stepStatus}{trimStatus}{snStatus}'
         )
 
     def _onClear(self):
