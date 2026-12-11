@@ -169,6 +169,7 @@ class PlotlyChartGenerator:
                         'Sample: %{x}<br>'
                         f'Value: %{{customdata[4]:.6g}}{ctx.unitSuffix}<br>'
                         'SN: %{customdata[0]}<br>'
+                        'Variant: %{customdata[6]}<br>'
                         'Date: %{customdata[1]}<br>'
                         f'Limits: [%{{customdata[2]}}{ctx.unitSuffix}, %{{customdata[3]}}{ctx.unitSuffix}]'
                         '<extra></extra>'
@@ -179,11 +180,9 @@ class PlotlyChartGenerator:
             if hasSnMatches:
                 siteSnMask = self.getSerialMatchMask(siteDf, highlightSn)
                 if np.any(siteSnMask):
-                    matchedCount = int(np.sum(siteSnMask))
                     matchedX.append(xVals[siteSnMask])
                     matchedY.append(yPlot[siteSnMask])
-                    siteCol = np.full((matchedCount, 1), site, dtype=object)
-                    matchedCustomData.append(np.hstack((customData[siteSnMask], siteCol)))
+                    matchedCustomData.append(customData[siteSnMask])
 
             siteLimitsData.append((xVals, siteLsl, siteUsl))
 
@@ -202,6 +201,7 @@ class PlotlyChartGenerator:
                 hoverTemplate=(
                     '<b>SN: %{customdata[0]}</b><br>'
                     'Site: %{customdata[5]}<br>'
+                    'Variant: %{customdata[6]}<br>'
                     'Sample: %{x}<br>'
                     f'Value: %{{customdata[4]:.6g}}{ctx.unitSuffix}<br>'
                     'Date: %{customdata[1]}<br>'
@@ -322,13 +322,12 @@ class PlotlyChartGenerator:
         matchedBoxY: list[float] = []
         matchedBoxCustom: list[np.ndarray] = []
 
-        lslLabel = f'{ctx.lslScaled:.4g}' if (ctx.hasValidLsl and ctx.lslScaled is not None) else 'None'
-        uslLabel = f'{ctx.uslScaled:.4g}' if (ctx.hasValidUsl and ctx.uslScaled is not None) else 'None'
-
         for idx, (site, siteDf) in enumerate(df.groupby(df['Site'].astype(str), sort=True)):
             color = self._getSiteColor(idx)
             siteLabel = f'Site {site} ({len(siteDf):,})'
             siteVals = siteDf['Value'].to_numpy(dtype=float) * ctx.scaleFactor
+            siteLsl = siteDf['LSL'].to_numpy(dtype=float) * ctx.scaleFactor
+            siteUsl = siteDf['USL'].to_numpy(dtype=float) * ctx.scaleFactor
             yPlot = ctx.toPlotY(siteVals)
 
             finiteY = yPlot[np.isfinite(yPlot)]
@@ -336,26 +335,40 @@ class PlotlyChartGenerator:
                 minPlotY = min(minPlotY, float(np.min(finiteY)))
                 maxPlotY = max(maxPlotY, float(np.max(finiteY)))
 
+            customData = self._buildScalarCustomData(
+                siteDf,
+                siteVals=siteVals,
+                siteLsl=siteLsl,
+                siteUsl=siteUsl,
+                hasValidLsl=ctx.hasValidLsl,
+                hasValidUsl=ctx.hasValidUsl,
+            )
+            hoverTexts = [
+                f'SN: {sn}<br>Variant: {var}<br>Date: {dt}'
+                for sn, var, dt in zip(customData[:, 0], customData[:, 6], customData[:, 1])
+            ]
+
             opacity = 0.45 if hasSnMatches else 1.0
             fig.add_trace(
-                go.Box(y=yPlot, name=siteLabel, marker_color=color, opacity=opacity, boxmean='sd', boxpoints='outliers')
+                go.Box(
+                    y=yPlot,
+                    name=siteLabel,
+                    marker_color=color,
+                    opacity=opacity,
+                    boxmean='sd',
+                    boxpoints='outliers',
+                    customdata=customData,
+                    text=hoverTexts,
+                )
             )
 
             if hasSnMatches:
                 siteSnMask = self.getSerialMatchMask(siteDf, highlightSn)
                 if np.any(siteSnMask):
-                    matchedSiteDf = siteDf[siteSnMask]
-                    mCount = len(matchedSiteDf)
+                    mCount = int(np.sum(siteSnMask))
                     matchedBoxX.extend([siteLabel] * mCount)
                     matchedBoxY.extend(yPlot[siteSnMask].tolist())
-                    matchedBoxCustom.append(np.column_stack((
-                        matchedSiteDf['SerialNumber'].astype(str).to_numpy(),
-                        matchedSiteDf['TestDate'].astype(str).to_numpy(),
-                        np.full(mCount, lslLabel, dtype=object),
-                        np.full(mCount, uslLabel, dtype=object),
-                        siteVals[siteSnMask],
-                        np.full(mCount, site, dtype=object),
-                    )))
+                    matchedBoxCustom.append(customData[siteSnMask])
 
         if matchedBoxX:
             self._addSerialHighlightOverlay(
@@ -367,6 +380,7 @@ class PlotlyChartGenerator:
                 hoverTemplate=(
                     '<b>SN: %{customdata[0]}</b><br>'
                     'Site: %{customdata[5]}<br>'
+                    'Variant: %{customdata[6]}<br>'
                     f'Value: %{{customdata[4]:.6g}}{ctx.unitSuffix}<br>'
                     'Date: %{customdata[1]}<br>'
                     f'Limits: [%{{customdata[2]}}{ctx.unitSuffix}, %{{customdata[3]}}{ctx.unitSuffix}]'
@@ -408,6 +422,8 @@ class PlotlyChartGenerator:
             customData = np.column_stack((
                 siteDf['SerialNumber'].astype(str).to_numpy(),
                 siteDf['TestDate'].astype(str).to_numpy(),
+                siteDf['Site'].astype(str).to_numpy(),
+                self._extractVariantArray(siteDf),
             ))
 
             fig.add_trace(
@@ -423,6 +439,7 @@ class PlotlyChartGenerator:
                         'CX: %{x:.5f}<br>'
                         'CY: %{y:.5f}<br>'
                         'SN: %{customdata[0]}<br>'
+                        'Variant: %{customdata[3]}<br>'
                         'Date: %{customdata[1]}'
                         '<extra></extra>'
                     ),
@@ -438,6 +455,7 @@ class PlotlyChartGenerator:
                 matchedDf['SerialNumber'].astype(str).to_numpy(),
                 matchedDf['TestDate'].astype(str).to_numpy(),
                 matchedDf['Site'].astype(str).to_numpy(),
+                self._extractVariantArray(matchedDf),
             ))
             self._addSerialHighlightOverlay(
                 fig=fig,
@@ -448,6 +466,7 @@ class PlotlyChartGenerator:
                 hoverTemplate=(
                     '<b>SN: %{customdata[0]}</b><br>'
                     'Site: %{customdata[2]}<br>'
+                    'Variant: %{customdata[3]}<br>'
                     'CX: %{x:.5f}<br>'
                     'CY: %{y:.5f}<br>'
                     'Date: %{customdata[1]}'
@@ -540,6 +559,14 @@ class PlotlyChartGenerator:
         )
 
 
+    @staticmethod
+    def _extractVariantArray(df: pd.DataFrame) -> np.ndarray:
+        n = len(df)
+        if 'Variant' not in df.columns:
+            return np.full(n, '—', dtype=object)
+        vals = df['Variant'].fillna('').astype(str).str.strip()
+        return np.where(vals == '', '—', vals).astype(object)
+
     @classmethod
     def _buildScalarCustomData(cls, siteDf:pd.DataFrame, siteVals:np.ndarray, siteLsl:np.ndarray, siteUsl:np.ndarray,
             hasValidLsl:bool, hasValidUsl:bool) -> np.ndarray:
@@ -550,6 +577,8 @@ class PlotlyChartGenerator:
             cls._formatLimitArray(siteLsl, hasValidLsl),
             cls._formatLimitArray(siteUsl, hasValidUsl),
             siteVals,
+            siteDf['Site'].astype(str).to_numpy(),
+            cls._extractVariantArray(siteDf),
         ))
 
     def _addDynamicSequenceLimitTraces(self, fig: go.Figure, siteLimitsData: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
@@ -722,6 +751,7 @@ class PlotlyChartGenerator:
             matchedDf['SerialNumber'].astype(str).to_numpy(),
             matchedDf['TestDate'].astype(str).to_numpy(),
             matchedDf['Site'].astype(str).to_numpy(),
+            self._extractVariantArray(matchedDf),
         ))
         self._addSerialHighlightOverlay(
             fig=fig,
@@ -732,6 +762,7 @@ class PlotlyChartGenerator:
             hoverTemplate=(
                 '<b>SN: %{customdata[0]}</b><br>'
                 'Site: %{customdata[2]}<br>'
+                'Variant: %{customdata[3]}<br>'
                 f'Value: %{{x:.6g}}{ctx.unitSuffix}<br>'
                 'Date: %{customdata[1]}'
                 '<extra></extra>'

@@ -765,7 +765,35 @@ class PivotAnalyzer:
         for idx, (tName, shortLbl) in enumerate(zip(testNames, shortLabels)):
             df = measurements[tName]
             vals = df['Value'].to_numpy(dtype=float)
-            finiteScaled = vals[np.isfinite(vals)] * scaleFactor
+            finiteMask = np.isfinite(vals)
+            finiteDf = df.iloc[finiteMask]
+            finiteScaled = vals[finiteMask] * scaleFactor
+
+            snArr = (
+                finiteDf['SerialNumber'].fillna('—').astype(str).to_numpy()
+                if 'SerialNumber' in finiteDf.columns
+                else np.full(len(finiteDf), '—', dtype=object)
+            )
+            siteArr = (
+                finiteDf['Site'].fillna('—').astype(str).to_numpy()
+                if 'Site' in finiteDf.columns
+                else np.full(len(finiteDf), '—', dtype=object)
+            )
+            varArr = (
+                finiteDf['Variant'].fillna(DEFAULT_VARIANT).astype(str).to_numpy()
+                if 'Variant' in finiteDf.columns
+                else np.full(len(finiteDf), DEFAULT_VARIANT, dtype=object)
+            )
+            dateArr = (
+                finiteDf['TestDate'].fillna('—').astype(str).to_numpy()
+                if 'TestDate' in finiteDf.columns
+                else np.full(len(finiteDf), '—', dtype=object)
+            )
+            hoverTexts = [
+                f'SN: {sn}<br>Site: {site}<br>Variant: {var}<br>Date: {dt}'
+                for sn, site, var, dt in zip(snArr, siteArr, varArr, dateArr)
+            ]
+
             fig.add_trace(
                 go.Box(
                     y=finiteScaled,
@@ -773,6 +801,7 @@ class PivotAnalyzer:
                     marker_color=self._getColor(idx),
                     boxmean='sd',
                     boxpoints='outliers',
+                    text=hoverTexts,
                 )
             )
 
