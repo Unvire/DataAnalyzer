@@ -7,7 +7,7 @@ from typing import Callable
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
-from PySide6.QtCore import QSize, QTimer, QUrl
+from PySide6.QtCore import QSize, QTimer, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -18,22 +18,35 @@ from src.ui.themeManager import ThemeManager
 
 class _PlotlyWebEnginePage(QWebEnginePage):
     _CLIPBOARD_PREFIX = '__PY_CLIPBOARD__:'
+    _PLOT_CLICK_PREFIX = '__PY_PLOT_CLICK__:'
+    plotClicked = Signal(dict)
 
     def javaScriptConsoleMessage(self, level, message, lineNumber, sourceID):
-        if isinstance(message, str) and message.startswith(self._CLIPBOARD_PREFIX):
-            payload = message[len(self._CLIPBOARD_PREFIX):]
-            try:
-                text = json.loads(payload)
-            except json.JSONDecodeError:
-                text = payload
-            QGuiApplication.clipboard().setText(str(text))
-            return
+        if isinstance(message, str):
+            if message.startswith(self._CLIPBOARD_PREFIX):
+                payload = message[len(self._CLIPBOARD_PREFIX):]
+                try:
+                    text = json.loads(payload)
+                except json.JSONDecodeError:
+                    text = payload
+                QGuiApplication.clipboard().setText(str(text))
+                return
+            if message.startswith(self._PLOT_CLICK_PREFIX):
+                payload = message[len(self._PLOT_CLICK_PREFIX):]
+                try:
+                    data = json.loads(payload)
+                    if isinstance(data, dict):
+                        self.plotClicked.emit(data)
+                except json.JSONDecodeError:
+                    pass
+                return
         super().javaScriptConsoleMessage(level, message, lineNumber, sourceID)
 
 
 class PlotlyView(QWidget):
     _CACHE_DIR = os.path.join(tempfile.gettempdir(), 'data_analyzer_v2_plotly')
     _PLOTLY_JS_FILENAME = 'plotly.min.js'
+    plotClicked = Signal(dict)
 
     def __init__(self, parent=None, enablePointCard: bool = True):
         super().__init__(parent)
@@ -61,6 +74,7 @@ class PlotlyView(QWidget):
         self._webPage = _PlotlyWebEnginePage(self.webView)
         self.webView.setPage(self._webPage)
         self._webPage.setBackgroundColor(ThemeManager.instance().colors().qcolor('plotPaperBg'))
+        self._webPage.plotClicked.connect(self.plotClicked.emit)
 
         settings = self.webView.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
@@ -340,8 +354,21 @@ class PlotlyView(QWidget):
                     }});
 
                     function handlePointClick(data) {{
-                        if (!enablePointCard || !data || !data.points || data.points.length === 0) return;
+                        if (!data || !data.points || data.points.length === 0) return;
                         var pt = data.points[0];
+
+                        console.log('__PY_PLOT_CLICK__:' + JSON.stringify({{
+                            x: pt.x !== undefined ? pt.x : null,
+                            y: pt.y !== undefined ? pt.y : null,
+                            pointIndex: pt.pointIndex !== undefined ? pt.pointIndex : null,
+                            pointNumber: pt.pointNumber !== undefined ? pt.pointNumber : null,
+                            curveNumber: pt.curveNumber !== undefined ? pt.curveNumber : null,
+                            traceName: (pt.data && pt.data.name) ? String(pt.data.name) : '',
+                            traceType: (pt.data && pt.data.type) ? String(pt.data.type) : '',
+                            customdata: pt.customdata !== undefined ? pt.customdata : null
+                        }}));
+
+                        if (!enablePointCard) return;
 
                         if (pt.data && (pt.data.name === 'LSL' || pt.data.name === 'USL')) return;
                         if (pt.data && pt.data.type === 'box' && !Array.isArray(pt.customdata)) return;

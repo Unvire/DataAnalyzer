@@ -474,6 +474,8 @@ class PivotTab(QWidget):
         self.exportBar.exportCsvClicked.connect(self._onExportCsvClicked)
         self.exportBar.generateReportClicked.connect(self.generateReportRequested.emit)
 
+        self.plotView.plotClicked.connect(self._onPlotClicked)
+
     def _onThemeChanged(self, *_):
         self.tableView.viewport().update()
 
@@ -843,19 +845,19 @@ class PivotTab(QWidget):
         for col in range(colCount):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
 
-    def _onTableDoubleClicked(self, index: QModelIndex):
-        if not index.isValid():
-            return
-
-        displayName = self.tableModel.getTestNameAtColumn(index.column())
+    def _activateTestByDisplayName(self, displayName: str):
         if not displayName:
             return
-
         if self.splitLimitsCheckBox.isChecked() and displayName in self._splitSources:
             origName, limitKey = self._splitSources[displayName]
             self.testActivated.emit(origName, limitKey)
         else:
             self.testActivated.emit(displayName, '')
+
+    def _onTableDoubleClicked(self, index: QModelIndex):
+        if not index.isValid():
+            return
+        self._activateTestByDisplayName(self.tableModel.getTestNameAtColumn(index.column()))
 
     def _openGuideDialog(self):
         if self._guideDialog is None:
@@ -986,3 +988,21 @@ class PivotTab(QWidget):
         self._syncMetricComboForSelection()
         self._updateOptionStates()
         self._recomputeTimer.start()
+
+    def _onPlotClicked(self, payload: dict):
+        if payload.get('traceType') != 'heatmap' or self._lastResult is None:
+            return
+
+        colIdx: int | None = None
+        ptIdx = payload.get('pointIndex')
+        if isinstance(ptIdx, list) and len(ptIdx) == 2:
+            colIdx = int(ptIdx[1])
+        else:
+            xVal = payload.get('x')
+            if isinstance(xVal, str) and xVal in self._lastResult.shortColLabels:
+                colIdx = self._lastResult.shortColLabels.index(xVal)
+
+        if colIdx is None or not (0 <= colIdx < len(self._lastResult.colLabels)):
+            return
+
+        self._activateTestByDisplayName(self._lastResult.colLabels[colIdx])

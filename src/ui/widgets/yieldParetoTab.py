@@ -453,6 +453,7 @@ class YieldParetoTab(QWidget):
         self.exportBar.generateReportClicked.connect(self.generateReportRequested.emit)
 
         self.splitLimitsButton.toggled.connect(self._onSplitLimitsToggled)
+        self.plotView.plotClicked.connect(self._onPlotClicked)
 
     def _onThemeChanged(self, *_):
         self.tableView.viewport().update()
@@ -981,3 +982,20 @@ class YieldParetoTab(QWidget):
             'splitMultiLimits': self.splitLimitsButton.isChecked(),
             'excludedTests': sorted(self._excludedTests),
         }
+
+    def _onPlotClicked(self, payload: dict):
+        if self._lastResult is None:
+            return
+        if payload.get('traceType') not in ('bar', 'scatter'):
+            return
+
+        cd = payload.get('customdata')
+        if not (isinstance(cd, list) and cd):
+            return
+
+        displayName = str(cd[0]).strip()
+        if not displayName or displayName not in self._lastResult.testSources:
+            return
+
+        origName, limitKey = self._resolveDrillDown(displayName)
+        self.testActivated.emit(origName, limitKey)
