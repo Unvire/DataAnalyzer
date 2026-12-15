@@ -305,15 +305,15 @@ class WorkspacePanel(QWidget):
     def _buildGlobalDateCorner(self) -> QWidget:
         corner = QWidget()
         cornerLayout = QHBoxLayout(corner)
-        cornerLayout.setContentsMargins(6, 0, 0, 2)
+        cornerLayout.setContentsMargins(6, 0, 0, 0)
         cornerLayout.setSpacing(0)
         cornerLayout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.globalDateFrame = QFrame()
         self.globalDateFrame.setObjectName('globalDateRangeFrame')
         frameLayout = QHBoxLayout(self.globalDateFrame)
-        frameLayout.setContentsMargins(8, 2, 6, 2)
-        frameLayout.setSpacing(5)
+        frameLayout.setContentsMargins(8, 2, 4, 2)
+        frameLayout.setSpacing(6)
         frameLayout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.globalDateLabel = QLabel('Time:')
@@ -328,20 +328,19 @@ class WorkspacePanel(QWidget):
         )
 
         self.dateFromEdit = QLineEdit()
-        self.dateFromEdit.setPlaceholderText('From (YYYY/MM/DD HH:MM:SS)')
-        self.dateFromEdit.setFixedWidth(144)
+        self.dateFromEdit.setPlaceholderText('From...')
+        self.dateFromEdit.setFixedWidth(152)
         self.dateFromEdit.setToolTip(f'Start date & time (inclusive)\n\n{dateTooltip}')
 
         self.dateSepLabel = QLabel('–')
 
         self.dateToEdit = QLineEdit()
-        self.dateToEdit.setPlaceholderText('To (YYYY/MM/DD HH:MM:SS)')
-        self.dateToEdit.setFixedWidth(144)
+        self.dateToEdit.setPlaceholderText('To...')
+        self.dateToEdit.setFixedWidth(152)
         self.dateToEdit.setToolTip(f'End date & time (inclusive)\n\n{dateTooltip}')
 
         self.dateResetButton = QPushButton('Reset')
         self.dateResetButton.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dateResetButton.setStyleSheet('padding: 2px 10px; margin: 0px;')
         self.dateResetButton.setToolTip('Reset global date/time filter to full loaded range')
 
         frameLayout.addWidget(self.globalDateLabel, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -883,6 +882,13 @@ class WorkspacePanel(QWidget):
             or self.dateToEdit.text().strip() != defaultTo
         )
 
+    @staticmethod
+    def _setInputInvalid(edit: QLineEdit, invalid: bool):
+        if bool(edit.property('invalid')) != invalid:
+            edit.setProperty('invalid', invalid)
+            edit.style().unpolish(edit)
+            edit.style().polish(edit)
+
     def _applyDateFrameStyle(self, active: bool):
         c = ThemeManager.instance().colors()
         borderColor = c.accent if active else c.border
@@ -891,6 +897,26 @@ class WorkspacePanel(QWidget):
             f'  background-color: {c.surfaceBg};'
             f'  border: 1px solid {borderColor};'
             f'  border-radius: 5px;'
+            f'}}'
+            f'#globalDateRangeFrame QLineEdit {{'
+            f'  min-height: 0px;'
+            f'  height: 22px;'
+            f'  padding: 0px 7px;'
+            f'  margin: 0px;'
+            f'  border-radius: 3px;'
+            f'  font-size: 12px;'
+            f'}}'
+            f'#globalDateRangeFrame QLineEdit[invalid="true"] {{'
+            f'  border: 1px solid {c.bad};'
+            f'}}'
+            f'#globalDateRangeFrame QPushButton {{'
+            f'  min-height: 0px;'
+            f'  height: 22px;'
+            f'  min-width: 56px;'
+            f'  padding: 0px 12px;'
+            f'  margin: 0px;'
+            f'  border-radius: 3px;'
+            f'  font-size: 12px;'
             f'}}'
         )
         self.globalDateLabel.setStyleSheet(
@@ -907,8 +933,8 @@ class WorkspacePanel(QWidget):
             self._globalDateBounds = (None, None)
             self.dateFromEdit.clear()
             self.dateToEdit.clear()
-            self.dateFromEdit.setStyleSheet('')
-            self.dateToEdit.setStyleSheet('')
+            self._setInputInvalid(self.dateFromEdit, False)
+            self._setInputInvalid(self.dateToEdit, False)
             self._setDateControlsEnabled(False)
             self._applyDateFrameStyle(active=False)
             return
@@ -953,9 +979,8 @@ class WorkspacePanel(QWidget):
 
     def _syncDateFilterVisuals(self):
         _, _, fromOk, toOk = self._parseBothDateInputs()
-        badColor = ThemeManager.instance().colors().bad
-        self.dateFromEdit.setStyleSheet('' if fromOk else f'border: 1px solid {badColor};')
-        self.dateToEdit.setStyleSheet('' if toOk else f'border: 1px solid {badColor};')
+        self._setInputInvalid(self.dateFromEdit, not fromOk)
+        self._setInputInvalid(self.dateToEdit, not toOk)
         self.dateResetButton.setEnabled(self._canResetDateInputs())
         self._applyDateFrameStyle(active=self.isDateFilterActive())
 
