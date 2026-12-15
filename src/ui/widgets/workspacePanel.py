@@ -5,8 +5,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.limitSets import LimitSetOption
@@ -21,11 +21,16 @@ from src.ui.uiHelpers import exportDataFrameToCsv, getSelectedVariant, populateV
 
 class WorkspacePanel(QWidget):
     plotOptionsChanged = Signal()
+    dateRangeChanged = Signal()
     statusMessageRequested = Signal(str)
     jumpToTestRequested = Signal(str, str)
     generatePlotReportRequested = Signal()
     generateYieldReportRequested = Signal()
     generatePivotReportRequested = Signal()
+
+    _TIME_ONLY_RE = re.compile(r'^(\d{1,2}):(?:(\d{2})(?::(\d{2})?)?)?$')
+    _DATE_ONLY_RE = re.compile(r'^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})$')
+    _DATETIME_RE = re.compile(r'^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})[ T](\d{1,2})(?::(?:(\d{2})(?::(\d{2})?)?)?)?$')
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,6 +40,7 @@ class WorkspacePanel(QWidget):
         self._pendingRawData: tuple[str, pd.DataFrame] | None = None
         self._rawDataDirty = False
         self._snMatchState: tuple[int, int, bool] = (0, 0, False)
+        self._globalDateBounds: tuple[pd.Timestamp | None, pd.Timestamp | None] = (None, None)
 
         self._rawFilterTimer = QTimer(self)
         self._rawFilterTimer.setSingleShot(True)
@@ -45,6 +51,11 @@ class WorkspacePanel(QWidget):
         self._snFilterTimer.setSingleShot(True)
         self._snFilterTimer.setInterval(200)
         self._snFilterTimer.timeout.connect(self._emitOptionsChanged)
+
+        self._dateFilterTimer = QTimer(self)
+        self._dateFilterTimer.setSingleShot(True)
+        self._dateFilterTimer.setInterval(100)
+        self._dateFilterTimer.timeout.connect(self._emitDateRangeIfValid)
 
         self._buildUi()
         self._bindEvents()
@@ -64,6 +75,7 @@ class WorkspacePanel(QWidget):
         self._yieldTabIndex = self.tabs.addTab(self._buildYieldParetoTab(), 'Yield && Pareto')
         self._pivotTabIndex = self.tabs.addTab(self._buildPivotTab(), 'Pivot && Multi-Test')
         self._rawTabIndex = self.tabs.addTab(self._buildRawDataTab(), 'Raw data')
+        self.tabs.setCornerWidget(self._buildGlobalDateCorner(), Qt.Corner.TopRightCorner)
 
         layout.addWidget(self.tabs)
 
@@ -290,8 +302,66 @@ class WorkspacePanel(QWidget):
         layout.addWidget(self.tableView, 1)
         return tab
 
+    def _buildGlobalDateCorner(self) -> QWidget:
+        corner = QWidget()
+        cornerLayout = QHBoxLayout(corner)
+        cornerLayout.setContentsMargins(6, 0, 0, 2)
+        cornerLayout.setSpacing(0)
+        cornerLayout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.globalDateFrame = QFrame()
+        self.globalDateFrame.setObjectName('globalDateRangeFrame')
+        frameLayout = QHBoxLayout(self.globalDateFrame)
+        frameLayout.setContentsMargins(8, 2, 6, 2)
+        frameLayout.setSpacing(5)
+        frameLayout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.globalDateLabel = QLabel('Time:')
+        self.globalDateLabel.setToolTip('Global date/time filter applied across all tabs, statistics and reports.')
+
+        dateTooltip = (
+            'Filters live while typing. Accepted formats:\n'
+            '• Full or partial:  2026/12/15 08,  2026/12/15 08:30,  2026/12/15 08:30:15\n'
+            '• Time only (uses loaded date):  08:,  08:30,  08:30:15\n'
+            '• Date only:  2026/12/15\n'
+            '• Empty:  unbounded on this side'
+        )
+
+        self.dateFromEdit = QLineEdit()
+        self.dateFromEdit.setPlaceholderText('From (YYYY/MM/DD HH:MM:SS)')
+        self.dateFromEdit.setFixedWidth(144)
+        self.dateFromEdit.setToolTip(f'Start date & time (inclusive)\n\n{dateTooltip}')
+
+        self.dateSepLabel = QLabel('–')
+
+        self.dateToEdit = QLineEdit()
+        self.dateToEdit.setPlaceholderText('To (YYYY/MM/DD HH:MM:SS)')
+        self.dateToEdit.setFixedWidth(144)
+        self.dateToEdit.setToolTip(f'End date & time (inclusive)\n\n{dateTooltip}')
+
+        self.dateResetButton = QPushButton('Reset')
+        self.dateResetButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dateResetButton.setStyleSheet('padding: 2px 10px; margin: 0px;')
+        self.dateResetButton.setToolTip('Reset global date/time filter to full loaded range')
+
+        frameLayout.addWidget(self.globalDateLabel, 0, Qt.AlignmentFlag.AlignVCenter)
+        frameLayout.addWidget(self.dateFromEdit, 0, Qt.AlignmentFlag.AlignVCenter)
+        frameLayout.addWidget(self.dateSepLabel, 0, Qt.AlignmentFlag.AlignVCenter)
+        frameLayout.addWidget(self.dateToEdit, 0, Qt.AlignmentFlag.AlignVCenter)
+        frameLayout.addWidget(self.dateResetButton, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        cornerLayout.addWidget(self.globalDateFrame, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._setDateControlsEnabled(False)
+        self._applyDateFrameStyle(active=False)
+        return corner
+
     def _bindEvents(self):
         self.tabs.currentChanged.connect(self._onTabChanged)
+        self.dateFromEdit.textEdited.connect(self._onDateTextEdited)
+        self.dateToEdit.textEdited.connect(self._onDateTextEdited)
+        self.dateFromEdit.returnPressed.connect(self._onDateReturnPressed)
+        self.dateToEdit.returnPressed.connect(self._onDateReturnPressed)
+        self.dateResetButton.clicked.connect(self._onResetDateRange)
 
         self.plotTypeComboBox.currentTextChanged.connect(self._onPlotTypeChanged)
         self.siteComboBox.currentTextChanged.connect(self._onSiteChanged)
@@ -359,6 +429,7 @@ class WorkspacePanel(QWidget):
 
     def _onThemeChanged(self, *_):
         self._applyCyclicFrameStyle()
+        self._applyDateFrameStyle(active=self.isDateFilterActive())
         matchedCount, matchedSites, hasQuery = self._snMatchState
         self.setSnMatchInfo(matchedCount, matchedSites, hasQuery)
 
@@ -594,6 +665,8 @@ class WorkspacePanel(QWidget):
         self._rawDataDirty = False
         self._rawFilterTimer.stop()
         self._snFilterTimer.stop()
+        self._dateFilterTimer.stop()
+        self.setGlobalDateBounds(None, None, resetSelection=True)
 
         self.snFilterEdit.blockSignals(True)
         self.snFilterEdit.clear()
@@ -736,3 +809,181 @@ class WorkspacePanel(QWidget):
         self.variantComboBox.blockSignals(True)
         self.variantComboBox.setCurrentIndex(0)
         self.variantComboBox.blockSignals(False)
+
+    def _parseDateTimeInput(self, text: str, isEnd: bool) -> tuple[pd.Timestamp | None, bool]:
+        raw = text.strip()
+        if not raw:
+            return None, True
+
+        minBound, maxBound = self._globalDateBounds
+        refTs = maxBound if isEnd else minBound
+
+        mTime = self._TIME_ONLY_RE.match(raw)
+        if mTime and refTs is not None:
+            hh = int(mTime.group(1))
+            mm = (59 if isEnd else 0) if mTime.group(2) is None else int(mTime.group(2))
+            ss = (59 if isEnd else 0) if mTime.group(3) is None else int(mTime.group(3))
+            try:
+                return pd.Timestamp(
+                    year=refTs.year, month=refTs.month, day=refTs.day,
+                    hour=hh, minute=mm, second=ss,
+                ), True
+            except ValueError:
+                return None, False
+
+        mDate = self._DATE_ONLY_RE.match(raw)
+        if mDate:
+            yy, mo, dd = int(mDate.group(1)), int(mDate.group(2)), int(mDate.group(3))
+            try:
+                base = pd.Timestamp(year=yy, month=mo, day=dd)
+                if isEnd:
+                    base = base + pd.Timedelta(hours=23, minutes=59, seconds=59)
+                return base, True
+            except ValueError:
+                return None, False
+
+        mFull = self._DATETIME_RE.match(raw)
+        if mFull:
+            yy, mo, dd = int(mFull.group(1)), int(mFull.group(2)), int(mFull.group(3))
+            hh = int(mFull.group(4))
+            mm = (59 if isEnd else 0) if mFull.group(5) is None else int(mFull.group(5))
+            ss = (59 if isEnd else 0) if mFull.group(6) is None else int(mFull.group(6))
+            try:
+                return pd.Timestamp(
+                    year=yy, month=mo, day=dd,
+                    hour=hh, minute=mm, second=ss,
+                ), True
+            except ValueError:
+                return None, False
+
+        return None, False
+
+    def _parseBothDateInputs(self) -> tuple[pd.Timestamp | None, pd.Timestamp | None, bool, bool]:
+        fromTs, fromOk = self._parseDateTimeInput(self.dateFromEdit.text(), isEnd=False)
+        toTs, toOk = self._parseDateTimeInput(self.dateToEdit.text(), isEnd=True)
+        if fromOk and toOk and fromTs is not None and toTs is not None and fromTs > toTs:
+            return fromTs, toTs, False, False
+        return fromTs, toTs, fromOk, toOk
+
+    def _setDateControlsEnabled(self, enabled: bool):
+        self.globalDateLabel.setEnabled(enabled)
+        self.dateFromEdit.setEnabled(enabled)
+        self.dateSepLabel.setEnabled(enabled)
+        self.dateToEdit.setEnabled(enabled)
+        self.dateResetButton.setEnabled(enabled and self._canResetDateInputs())
+
+    def _canResetDateInputs(self) -> bool:
+        minBound, maxBound = self._globalDateBounds
+        if minBound is None or maxBound is None:
+            return False
+        defaultFrom = minBound.strftime('%Y/%m/%d %H:%M:%S')
+        defaultTo = maxBound.strftime('%Y/%m/%d %H:%M:%S')
+        return (
+            self.dateFromEdit.text().strip() != defaultFrom
+            or self.dateToEdit.text().strip() != defaultTo
+        )
+
+    def _applyDateFrameStyle(self, active: bool):
+        c = ThemeManager.instance().colors()
+        borderColor = c.accent if active else c.border
+        self.globalDateFrame.setStyleSheet(
+            f'#globalDateRangeFrame {{'
+            f'  background-color: {c.surfaceBg};'
+            f'  border: 1px solid {borderColor};'
+            f'  border-radius: 5px;'
+            f'}}'
+        )
+        self.globalDateLabel.setStyleSheet(
+            f'color: {c.accent}; font-weight: 700;' if active else ''
+        )
+
+    def setGlobalDateBounds(
+        self,
+        minTs: pd.Timestamp | None,
+        maxTs: pd.Timestamp | None,
+        resetSelection: bool = True,
+    ):
+        if minTs is None or maxTs is None or pd.isna(minTs) or pd.isna(maxTs):
+            self._globalDateBounds = (None, None)
+            self.dateFromEdit.clear()
+            self.dateToEdit.clear()
+            self.dateFromEdit.setStyleSheet('')
+            self.dateToEdit.setStyleSheet('')
+            self._setDateControlsEnabled(False)
+            self._applyDateFrameStyle(active=False)
+            return
+
+        floorMin = minTs.floor('s')
+        ceilMax = maxTs.ceil('s')
+        if ceilMax < floorMin:
+            ceilMax = floorMin
+
+        wasActive = self.isDateFilterActive()
+        self._globalDateBounds = (floorMin, ceilMax)
+
+        if resetSelection or not wasActive:
+            self.dateFromEdit.setText(floorMin.strftime('%Y/%m/%d %H:%M:%S'))
+            self.dateToEdit.setText(ceilMax.strftime('%Y/%m/%d %H:%M:%S'))
+
+        self._syncDateFilterVisuals()
+        self._setDateControlsEnabled(True)
+
+    def _onDateTextEdited(self, *_):
+        self._syncDateFilterVisuals()
+        self._dateFilterTimer.start()
+
+    def _onDateReturnPressed(self):
+        self._dateFilterTimer.stop()
+        self._emitDateRangeIfValid()
+
+    def _emitDateRangeIfValid(self):
+        _, _, fromOk, toOk = self._parseBothDateInputs()
+        if fromOk and toOk:
+            self.dateRangeChanged.emit()
+
+    def _onResetDateRange(self):
+        minBound, maxBound = self._globalDateBounds
+        if minBound is None or maxBound is None:
+            return
+        self._dateFilterTimer.stop()
+        self.dateFromEdit.setText(minBound.strftime('%Y/%m/%d %H:%M:%S'))
+        self.dateToEdit.setText(maxBound.strftime('%Y/%m/%d %H:%M:%S'))
+        self._syncDateFilterVisuals()
+        self.dateRangeChanged.emit()
+
+    def _syncDateFilterVisuals(self):
+        _, _, fromOk, toOk = self._parseBothDateInputs()
+        badColor = ThemeManager.instance().colors().bad
+        self.dateFromEdit.setStyleSheet('' if fromOk else f'border: 1px solid {badColor};')
+        self.dateToEdit.setStyleSheet('' if toOk else f'border: 1px solid {badColor};')
+        self.dateResetButton.setEnabled(self._canResetDateInputs())
+        self._applyDateFrameStyle(active=self.isDateFilterActive())
+
+    def isDateFilterActive(self) -> bool:
+        minBound, maxBound = self._globalDateBounds
+        if minBound is None or maxBound is None:
+            return False
+        fromTs, toTs, fromOk, toOk = self._parseBothDateInputs()
+        if not (fromOk and toOk):
+            return False
+        hasStart = (fromTs is not None) and (fromTs > minBound)
+        hasEnd = (toTs is not None) and (toTs < maxBound)
+        return hasStart or hasEnd
+
+    def getDateRangeFilter(self) -> tuple[pd.Timestamp | None, pd.Timestamp | None, str]:
+        minBound, maxBound = self._globalDateBounds
+        if minBound is None or maxBound is None:
+            return None, None, ''
+
+        fromTs, toTs, fromOk, toOk = self._parseBothDateInputs()
+        if not (fromOk and toOk):
+            return None, None, ''
+
+        startTs = fromTs if (fromTs is not None and fromTs > minBound) else None
+        endTs = toTs if (toTs is not None and toTs < maxBound) else None
+        if startTs is None and endTs is None:
+            return None, None, ''
+
+        dispFrom = (startTs or minBound).strftime('%Y/%m/%d %H:%M:%S')
+        dispTo = (endTs or maxBound).strftime('%Y/%m/%d %H:%M:%S')
+        return startTs, endTs, f'{dispFrom} — {dispTo}'

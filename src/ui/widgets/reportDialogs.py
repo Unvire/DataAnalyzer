@@ -307,7 +307,9 @@ class PlotsReportDialog(QDialog):
         snLayout.addLayout(snFlags)
 
         siteTxt = self._currentOptions.get('site', 'All sites')
-        filterInfo = QLabel(f'Active Site filter from Plots tab:  {siteTxt}')
+        dateTxt = self._currentOptions.get('dateRangeLabel', '')
+        dateSuffix = f'  |  Time filter: {dateTxt}' if dateTxt else ''
+        filterInfo = QLabel(f'Active filters from Plots tab:  Site = {siteTxt}{dateSuffix}')
         filterInfo.setStyleSheet('font-size: 11px;')
 
         defaultTitle = (
@@ -684,6 +686,7 @@ class PlotsReportDialog(QDialog):
             stepPerSite=self.stepPerSiteCheck.isChecked() and self.stepPerSiteCheck.isEnabled(),
             splitBySamplePart=self.splitByPartCheck.isChecked() and self.splitByPartCheck.isEnabled(),
             includeSamplePartBreakdown=self.partBreakdownCheck.isChecked() and self.partBreakdownCheck.isEnabled(),
+            dateRangeFilter=self._currentOptions.get('dateRangeLabel', ''),
         )
 
     def getOutputFormat(self) -> str:
@@ -733,9 +736,11 @@ class YieldReportDialog(QDialog):
         excludedCount = len(self._context['excludedTests'])
         varDisplay = self._context.get('variantDisplay', self._context['variant'])
 
+        dateTxt = self._context.get('dateRangeLabel', '')
+        dateSuffix = f'  |  Time: {dateTxt}' if dateTxt else ''
         summaryLbl = QLabel(
             f'Site: {self._context["site"]}  |  Variant: {varDisplay}  |  '
-            f'Active tests: {result.totalTests:,}  |  Excluded: {excludedCount:,}'
+            f'Active tests: {result.totalTests:,}  |  Excluded: {excludedCount:,}{dateSuffix}'
         )
         summaryLbl.setStyleSheet('font-size: 11px;')
         root.addWidget(summaryLbl)
@@ -815,6 +820,7 @@ class YieldReportDialog(QDialog):
             splitMultiLimits=bool(self._context['splitMultiLimits']),
             excludedTests=list(self._context['excludedTests']),
             processorType=self._processorType,
+            dateRangeFilter=self._context.get('dateRangeLabel', ''),
         )
 
     def getOutputFormat(self) -> str:
@@ -844,9 +850,11 @@ class PivotReportDialog(QDialog):
         nTests = len(self._context['selectedTests'])
         rowMode = self._context['rowMode']
         varDisplay = self._context.get('variantDisplay', self._context['variant'])
+        dateTxt = self._context.get('dateRangeLabel', '')
+        dateSuffix = f'  |  Time: {dateTxt}' if dateTxt else ''
         infoLbl = QLabel(
             f'Matrix: {rowMode} × {nTests:,} test(s)  |  Variant: {varDisplay}  |  '
-            f'Min n: {self._context["minSamples"]}'
+            f'Min n: {self._context["minSamples"]}{dateSuffix}'
         )
         infoLbl.setStyleSheet('font-size: 11px;')
         root.addWidget(infoLbl)
@@ -923,6 +931,7 @@ class PivotReportDialog(QDialog):
             minSamples=int(self._context['minSamples']),
             splitMultiLimits=bool(self._context['splitMultiLimits']),
             processorType=self._processorType,
+            dateRangeFilter=self._context.get('dateRangeLabel', ''),
         )
 
     def getOutputFormat(self) -> str:

@@ -94,6 +94,7 @@ class PlotsReportConfig:
     stepPerSite: bool = False
     splitBySamplePart: bool = False
     includeSamplePartBreakdown: bool = False
+    dateRangeFilter: str = ''
 
 
 @dataclass
@@ -109,6 +110,7 @@ class YieldReportConfig:
     splitMultiLimits: bool = False
     excludedTests: list[str] = field(default_factory=list)
     processorType: str = ''
+    dateRangeFilter: str = ''
 
 
 @dataclass
@@ -126,6 +128,7 @@ class PivotReportConfig:
     minSamples: int = 1
     splitMultiLimits: bool = True
     processorType: str = ''
+    dateRangeFilter: str = ''
 
 
 @dataclass
@@ -355,7 +358,12 @@ class ReportBuilder:
             ('Site', config.site),
             ('Variant', variantDisplay),
             ('Limits mode', self._readableLimitMode(config.limitsMode, measurements, validTests)),
-            ('Date range', _dateRangeFromMeasurements(measurements, validTests)),
+            (
+                'Date range',
+                f'{config.dateRangeFilter} (filtered)'
+                if config.dateRangeFilter
+                else _dateRangeFromMeasurements(measurements, validTests),
+            ),
         ]
         if config.sampleStep > 1:
             perSiteTag = ' (per site)' if config.stepPerSite and config.site == 'All sites' else ''
@@ -1069,6 +1077,12 @@ class ReportBuilder:
             ('Top N', 'All' if config.topN is None else str(config.topN)),
             ('Active tests', f'{result.totalTests:,}'),
             ('Evaluated runs', f'{result.totalRuns:,}'),
+            (
+                'Date range',
+                f'{config.dateRangeFilter} (filtered)'
+                if config.dateRangeFilter
+                else (_dateRangeFromMeasurements(measurements, list(measurements.keys())) if measurements else '—'),
+            ),
         ]
         if config.processorType:
             metaItems.insert(0, ('Log format', config.processorType))
@@ -1449,6 +1463,12 @@ class ReportBuilder:
             ('Variant', variantDisplay),
             ('Limits mode', 'Split multi-limit' if config.splitMultiLimits else config.limitsMode),
             ('Min n threshold', str(config.minSamples)),
+            (
+                'Date range',
+                f'{config.dateRangeFilter} (filtered)'
+                if config.dateRangeFilter
+                else _dateRangeFromMeasurements(activeMeasurements, validTests),
+            ),
         ]
         if config.processorType:
             metaItems.insert(0, ('Log format', config.processorType))

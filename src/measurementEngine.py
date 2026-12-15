@@ -8,7 +8,14 @@ from src.dataProcessorAbstract import AbstractDataProcessor
 from src.dataProcessorFwk import FwkDataProcessor
 from src.dataProcessorGrugliasco import GrugliascoDataProcessor
 from src.dataProcessorSpea import SpeaDataProcessor
-from src.dataSchemas import CXCY_COLUMNS, DEFAULT_VARIANT, SCALAR_COLUMNS
+from src.dataSchemas import (
+    CXCY_COLUMNS,
+    DEFAULT_VARIANT,
+    SCALAR_COLUMNS,
+    collectDateBounds,
+    filterDataFrameByDateRange,
+    parseTestDateSeries,
+)
 
 
 def _processSingleFileWorker(
@@ -44,6 +51,7 @@ class MeasurementEngine:
         self._rawRowsByTest: dict[str, list[dict[str, Any]]] = {}
         self._cxcyTests: set[str] = set()
         self._masterSequence: list[str] = []
+        self._parsedDatesByTest: dict[str, pd.Series] = {}
 
     def setProcessorType(self, loaderType: str):
         if loaderType not in self.PROCESSORS_DICT:
@@ -55,6 +63,7 @@ class MeasurementEngine:
         self._rawRowsByTest = {}
         self._cxcyTests = set()
         self._masterSequence = []
+        self._parsedDatesByTest = {}
 
     def getMeasurements(self) -> dict[str, pd.DataFrame]:
         return self.measurements
@@ -196,6 +205,7 @@ class MeasurementEngine:
         self._cxcyTests = mergedCxCy
         self._masterSequence = mergedSequence
         self.measurements = built
+        self._parsedDatesByTest = {}
 
         if progressCallback:
             progressCallback(100)
@@ -295,3 +305,44 @@ class MeasurementEngine:
             for fileName in files:
                 collected.append(os.path.join(root, fileName))
         return collected
+
+    def _getParsedDatesForTest(self, testName: str) -> pd.Series | None:
+        df = self.measurements.get(testName)
+        if df is None or df.empty or 'TestDate' not in df.columns:
+            return None
+        cached = self._parsedDatesByTest.get(testName)
+        if cached is None or len(cached) != len(df):
+            cached = parseTestDateSeries(df['TestDate'])
+            self._parsedDatesByTest[testName] = cached
+        return cached
+
+    def getDateBounds(self) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+        return collectDateBounds(self.measurements)
+
+    def filterTestDataFrameByDateRange(
+        self,
+        testName: str,
+        df: pd.DataFrame,
+        startTs: pd.Timestamp | None,
+        endTs: pd.Timestamp | None,
+    ) -> pd.DataFrame:
+        if df is None or df.empty or (startTs is None and endTs is None):
+            return df
+        return filterDataFrameByDateRange(
+            df,
+            startTs,
+            endTs,
+            preparsedDates=self._getParsedDatesForTest(testName),
+        )
+
+    def getMeasurementsFilteredByDate(
+        self,
+        startTs: pd.Timestamp | None,
+        endTs: pd.Timestamp | None,
+    ) -> dict[str, pd.DataFrame]:
+        if not self.measurements or (startTs is None and endTs is None):
+            return self.measurements
+        return {
+            testName: self.filterTestDataFrameByDateRange(testName, df, startTs, endTs)
+            for testName, df in self.measurements.items()
+        }

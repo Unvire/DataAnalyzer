@@ -92,6 +92,7 @@ class DataAnalyzerWindow(QMainWindow):
         self.sidebar.searchSubfoldersChanged.connect(self._onSearchSubfoldersChanged)
         self.sidebar.testSelected.connect(self._onTestSelected)
         self.workspace.plotOptionsChanged.connect(self._refreshCurrentView)
+        self.workspace.dateRangeChanged.connect(self._onGlobalDateRangeChanged)
         self.workspace.statusMessageRequested.connect(self.statusLabel.setText)
         self.workspace.jumpToTestRequested.connect(self._onJumpToTest)
 
@@ -176,10 +177,15 @@ class DataAnalyzerWindow(QMainWindow):
         self.sidebar.setAppendMode(True)
         self.sidebar.setDataControlsEnabled(True)
 
+        minTs, maxTs = self.engine.getDateBounds()
+        self.workspace.setGlobalDateBounds(minTs, maxTs, resetSelection=not self._lastLoadWasAppend)
+        startTs, endTs, _ = self.workspace.getDateRangeFilter()
+        filteredBatch = self.engine.getMeasurementsFilteredByDate(startTs, endTs)
+
         testNames = list(measurements)
         self.sidebar.setTestNames(testNames)
         self._onTestSelected(testNames[0])
-        self.workspace.setBatchMeasurements(measurements, resetExcluded=not self._lastLoadWasAppend)
+        self.workspace.setBatchMeasurements(filteredBatch, resetExcluded=not self._lastLoadWasAppend)
 
     def _onLoadingError(self, errorMessage:str):
         self.progressBar.setVisible(False)
@@ -206,11 +212,14 @@ class DataAnalyzerWindow(QMainWindow):
         self.workspace.updateVariants(variants)
         self.workspace.setPlotControlsEnabled(True, isCxCy=isCxCy)
 
+        startTs, endTs, _ = self.workspace.getDateRangeFilter()
+        dateDf = self.engine.filterTestDataFrameByDateRange(testName, df, startTs, endTs)
+
         selectedVariant = self.workspace.getPlotOptions()['variant']
         variantDf = (
-            df[df['Variant'].astype(str) == selectedVariant]
-            if (selectedVariant != 'All variants' and 'Variant' in df.columns)
-            else df
+            dateDf[dateDf['Variant'].astype(str) == selectedVariant]
+            if (selectedVariant != 'All variants' and 'Variant' in dateDf.columns)
+            else dateDf
         )
 
         self._currentLimitSets = extractLimitSets(variantDf)
@@ -242,12 +251,15 @@ class DataAnalyzerWindow(QMainWindow):
         if df is None:
             return
 
+        startTs, endTs, dateRangeLabel = self.workspace.getDateRangeFilter()
+        dateDf = self.engine.filterTestDataFrameByDateRange(self._selectedTestName, df, startTs, endTs)
+
         options = self.workspace.getPlotOptions()
         selectedVariant = options['variant']
         variantDf = (
-            df[df['Variant'].astype(str) == selectedVariant]
-            if (selectedVariant != 'All variants' and 'Variant' in df.columns)
-            else df
+            dateDf[dateDf['Variant'].astype(str) == selectedVariant]
+            if (selectedVariant != 'All variants' and 'Variant' in dateDf.columns)
+            else dateDf
         )
 
         # Keep LimitSets in sync with the currently chosen variant
@@ -356,9 +368,10 @@ class DataAnalyzerWindow(QMainWindow):
             if valuesInLimits and excludedOutliers > 0
             else ''
         )
+        dateStatus = f'  |  Time: {dateRangeLabel}' if dateRangeLabel else ''
         self.statusLabel.setText(
             f'Tests: {totalTests:,}  |  Selected: {self._selectedTestName}  |  '
-            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){stepStatus}{trimStatus}{snStatus}'
+            f'Samples: {len(filteredDf):,} (Site: {selectedSite}{varStatus}){dateStatus}{stepStatus}{trimStatus}{snStatus}'
         )
 
     def _onClear(self):
@@ -397,14 +410,18 @@ class DataAnalyzerWindow(QMainWindow):
             self.workspace.switchToPlotsTab()
 
     def _onGeneratePlotReport(self):
-        measurements = self.engine.getMeasurements()
-        if not measurements:
+        if not self.engine.getMeasurements():
             return
+
+        startTs, endTs, dateRangeLabel = self.workspace.getDateRangeFilter()
+        measurements = self.engine.getMeasurementsFilteredByDate(startTs, endTs)
+        opts = self.workspace.getPlotOptions()
+        opts['dateRangeLabel'] = dateRangeLabel
 
         dialog = PlotsReportDialog(
             measurements=measurements,
             currentTestName=self._selectedTestName,
-            currentOptions=self.workspace.getPlotOptions(),
+            currentOptions=opts,
             currentLimitSets=self._currentLimitSets,
             processorType=self._loadedProcessorType,
             batchSummaryDf=self.workspace.yieldParetoTab.getSummaryDataFrame(),
@@ -429,6 +446,10 @@ class DataAnalyzerWindow(QMainWindow):
             )
             return
 
+        startTs, endTs, dateRangeLabel = self.workspace.getDateRangeFilter()
+        measurements = self.engine.getMeasurementsFilteredByDate(startTs, endTs)
+        ctx['dateRangeLabel'] = dateRangeLabel
+
         dialog = YieldReportDialog(context=ctx, processorType=self._loadedProcessorType, parent=self)
         if dialog.exec() == YieldReportDialog.DialogCode.Accepted:
             self.reportCoordinator.runYieldReport(
@@ -436,7 +457,7 @@ class DataAnalyzerWindow(QMainWindow):
                 config=dialog.getConfig(),
                 outputFormat=dialog.getOutputFormat(),
                 openAfter=dialog.shouldOpenAfter(),
-                measurements=self.engine.getMeasurements(),
+                measurements=measurements,
             )
 
     def _onGeneratePivotReport(self):
@@ -448,6 +469,9 @@ class DataAnalyzerWindow(QMainWindow):
                 'Select at least one homogeneous group of tests on the Pivot tab first.',
             )
             return
+
+        _, _, dateRangeLabel = self.workspace.getDateRangeFilter()
+        ctx['dateRangeLabel'] = dateRangeLabel
 
         dialog = PivotReportDialog(context=ctx, processorType=self._loadedProcessorType, parent=self)
         if dialog.exec() == PivotReportDialog.DialogCode.Accepted:
@@ -508,3 +532,11 @@ class DataAnalyzerWindow(QMainWindow):
         self._themeOverlay.hideOverlay()
         QApplication.restoreOverrideCursor()
         self._themeSwitching = False
+
+    def _onGlobalDateRangeChanged(self):
+        if not self.engine.getMeasurements():
+            return
+        self._refreshCurrentView()
+        startTs, endTs, _ = self.workspace.getDateRangeFilter()
+        filteredBatch = self.engine.getMeasurementsFilteredByDate(startTs, endTs)
+        self.workspace.setBatchMeasurements(filteredBatch, resetExcluded=False)
