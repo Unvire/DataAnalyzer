@@ -27,7 +27,7 @@ class FwkDataProcessor(AbstractDataProcessor):
     }
 
     def processLogFile(self, filePath:str, testTime:str):
-        with open(filePath, 'r', encoding='utf-8') as file:
+        with open(filePath, 'r', encoding='utf-8', errors='replace') as file:
             fileLines = file.readlines()[:-3]
 
         site = self._getSiteFromHeader(fileLines)

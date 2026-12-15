@@ -10,7 +10,7 @@ class SpeaDataProcessor(AbstractDataProcessor):
     OUTPUT_DATETIME_FORMAT = '%Y/%m/%d %H:%M:%S'
 
     def processLogFile(self, filePath: str, testTime: str):
-        with open(filePath, 'r', encoding='unicode_escape') as file:
+        with open(filePath, 'r', encoding='utf-8', errors='replace') as file:
             fileLines = file.readlines()
 
         if not fileLines:

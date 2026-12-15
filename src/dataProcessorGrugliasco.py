@@ -16,7 +16,7 @@ class GrugliascoDataProcessor(AbstractDataProcessor):
         return parsed.strftime(self.OUTPUT_DATETIME_FORMAT)
 
     def processLogFile(self, filePath:str, testTime:str):
-        with open(filePath, 'r', encoding='unicode_escape') as file:
+        with open(filePath, 'r', encoding='utf-8', errors='replace') as file:
             fileLines = file.readlines()[:-3]
 
         try:
